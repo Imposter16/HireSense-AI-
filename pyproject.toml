@@ -1,0 +1,31 @@
+[project]
+name = "hiresense-ai"
+version = "0.1.0"
+description = "HireSense AI - local-first AI resume screening assistant for HR"
+readme = "README.md"
+authors = [
+    { name = "Imposter16", email = "saurabhkumarverma025@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "groq>=1.7.0",
+    "pydantic>=2.14.4",
+    "pypdf>=7.2.0",
+    "python-dotenv>=1.2.4",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+hiresense = "hiresense.cli:main"
+resume-parser = "hiresense.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.0.0"]
+
+[tool.uv.build-backend]
+module-name = "hiresense"
+module-root = "src"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"

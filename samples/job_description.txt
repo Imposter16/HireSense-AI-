@@ -1,0 +1,28 @@
+Backend Engineer
+Northwind Analytics (fictional company)
+
+About the role
+Build and maintain the APIs and data services behind a fictional analytics
+product. This sample job description is entirely fictional and exists only for
+HireSense demos.
+
+Responsibilities
+- Design, build and maintain REST APIs and backend services.
+- Write reliable SQL and work with relational databases.
+- Collaborate with product and data teams.
+- Review code and improve automated tests.
+
+Requirements (must-have)
+- 2+ years of professional backend development experience.
+- Java.
+- SQL.
+- REST APIs.
+- Git.
+
+Nice to have
+- Docker.
+- AWS.
+- PostgreSQL.
+
+This is synthetic sample data. It does not describe a real vacancy, company or
+person.

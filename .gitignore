@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------- secrets
+# Local credentials must never be committed. .env.example is the safe template.
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# ---------------------------------------------------------------- Python-generated files
+__pycache__/
+*.py[cod]
+*.pyc
+build/
+dist/
+wheels/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+
+# ---------------------------------------------------------------- local candidate data (PII)
+# Real resumes, uploads and generated results stay on the user's machine.
+resumes/
+uploads/
+data/
+reports/
+exports/
+results.csv
+jd.txt
+*.csv
+*.pdf
+!samples/resumes/
+!samples/resumes/*.pdf
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+
+# ---------------------------------------------------------------- tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------- editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

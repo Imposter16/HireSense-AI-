@@ -1,0 +1,94 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1171 >>
+stream
+BT
+/F1 10 Tf
+14 TL
+54 760 Td
+(FICTIONAL SAMPLE RESUME - NOT A REAL PERSON) Tj
+T*
+(Alex Morgan) Tj
+T*
+(Email: alex.morgan@example.com) Tj
+T*
+(Phone: +91 90000 00001) Tj
+T*
+(Location: Pune, India \(fictional\)) Tj
+T*
+() Tj
+T*
+(Professional summary) Tj
+T*
+(Backend engineer with 5 years of professional experience building REST APIs and) Tj
+T*
+(data services in Java and SQL. Comfortable with Docker, AWS and PostgreSQL.) Tj
+T*
+() Tj
+T*
+(Professional experience) Tj
+T*
+(Backend Engineer - Acme Analytics \(fictional\)) Tj
+T*
+(2021 - Present) Tj
+T*
+(- Designed Java REST APIs used by internal reporting tools.) Tj
+T*
+(- Wrote SQL queries and tuned PostgreSQL indexes.) Tj
+T*
+(- Ran services in Docker on AWS.) Tj
+T*
+() Tj
+T*
+(Software Engineer - Beta Systems \(fictional\)) Tj
+T*
+(2019 - 2021) Tj
+T*
+(- Built Java services and automated tests.) Tj
+T*
+(- Used Git for code review and releases.) Tj
+T*
+() Tj
+T*
+(Skills) Tj
+T*
+(Java, SQL, REST APIs, Git, Docker, AWS, PostgreSQL) Tj
+T*
+() Tj
+T*
+(Education) Tj
+T*
+(B.E. Computer Science, Fictional Institute of Technology, 2019) Tj
+T*
+() Tj
+T*
+(All names, employers and contact details are fictional and for demo use only.) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000001470 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1540
+%%EOF
