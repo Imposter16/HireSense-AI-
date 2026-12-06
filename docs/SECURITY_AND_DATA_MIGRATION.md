@@ -51,6 +51,7 @@ in the section):
 | Environment variable | Purpose |
 | --- | --- |
 | `HIRESENSE_DATABASE_URL` | PostgreSQL connection URI |
+| `HIRESENSE_DATABASE_RUNTIME_ROLE` | Pre-created restricted role name, used by the one-off bootstrap command |
 | `HIRESENSE_DATABASE_SSLMODE` | TLS mode: `verify-full` by default; `require`, `verify-ca`, or `verify-full` accepted |
 | `HIRESENSE_DATABASE_SCHEMA` | Dedicated schema name; defaults to `hiresense` |
 | `HIRESENSE_S3_ENDPOINT_URL` | HTTPS endpoint for the private S3-compatible service |
@@ -60,11 +61,157 @@ in the section):
 | `HIRESENSE_S3_SECRET_ACCESS_KEY` | Storage secret |
 | `HIRESENSE_S3_SESSION_TOKEN` | Optional short-lived session token |
 
-Use a dedicated PostgreSQL role that is neither a superuser nor `BYPASSRLS`.
-HireSense creates or validates only its dedicated schema, checks forced
-row-level security policies on every tenant table, and fails closed on unknown,
-incomplete, or unsupported schemas. Do not point it at a shared application
-schema.
+### PostgreSQL roles and explicit bootstrap
+
+The application runtime never creates or migrates PostgreSQL schemas, tables,
+indexes, or policies. It validates the existing version, role privileges,
+ownership, and forced RLS policies and fails closed on any mismatch. SQLite
+initialization remains unchanged for local development and tests.
+
+Create separate login roles in the Neon SQL Editor using an authorized Neon
+administrative connection. Replace the password placeholders securely; never
+put real passwords in this document, source control, or command history:
+
+```sql
+CREATE ROLE hiresense_bootstrap LOGIN
+    PASSWORD '<unique-bootstrap-password>'
+    NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+
+CREATE ROLE hiresense_runtime LOGIN
+    PASSWORD '<different-runtime-password>'
+    NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+
+GRANT CONNECT ON DATABASE neondb
+    TO hiresense_bootstrap, hiresense_runtime;
+GRANT CREATE ON DATABASE neondb TO hiresense_bootstrap;
+```
+
+Do not grant role membership between these accounts. The bootstrap role will
+own the new `hiresense` schema and its objects. The bootstrap command grants
+the runtime role schema `USAGE`, `SELECT` on schema metadata, `SELECT`/`INSERT`/
+`UPDATE`/`DELETE` on application tables, and sequence `USAGE`/`SELECT`. It does
+not grant schema `CREATE`, table ownership, `TRUNCATE`, or RLS bypass. The
+runtime role must not be a superuser, `BYPASSRLS`, database/schema owner, or a
+member of another role. Validation also rejects database `CREATE` and
+`TEMPORARY` privileges and `CREATE` on any non-system schema. The `TEMPORARY`
+requirement needs one explicit database-wide step; see the next section.
+
+### Database `TEMPORARY` privilege (required before bootstrap)
+
+PostgreSQL grants every role `CONNECT` and `TEMPORARY` on each database through
+the default `PUBLIC` privileges (`pg_database.datacl` is `NULL` until the ACL is
+changed). Privileges cannot be denied per role, so
+`REVOKE TEMPORARY ON DATABASE neondb FROM hiresense_runtime` on its own has no
+effect while `PUBLIC` still holds the grant. Both `hiresense-db-bootstrap`
+(which validates the runtime role before creating the schema) and
+`hiresense-db-validate`/application startup therefore refuse a runtime role
+that still holds `TEMPORARY`; a restricted runtime must not be able to create
+temporary relations.
+
+On a database dedicated to HireSense, run the following as the database owner
+(for example `neondb_owner`) in the SQL Editor after selecting the exact
+staging project and branch. This is a database-wide change; do not run it on a
+database shared with workloads that use temporary tables.
+
+```sql
+-- 1. Read-only review: NULL datacl means the default PUBLIC grants apply.
+SELECT datname, datacl FROM pg_database WHERE datname = current_database();
+
+-- 2. Roles that can create temporary tables now (expect every role).
+SELECT r.rolname
+FROM pg_roles r
+WHERE has_database_privilege(r.oid, current_database(), 'TEMPORARY')
+ORDER BY r.rolname;
+
+-- 3. Apply the restriction to the dedicated HireSense database.
+REVOKE TEMPORARY ON DATABASE neondb FROM PUBLIC;
+
+-- 4. Verify: this must return false for the runtime role.
+SELECT has_database_privilege(
+           'hiresense_runtime', current_database(), 'TEMPORARY'
+       ) AS runtime_can_create_temp;
+
+-- 5. Repeat step 2: only deliberately granted roles may remain.
+SELECT r.rolname
+FROM pg_roles r
+WHERE has_database_privilege(r.oid, current_database(), 'TEMPORARY')
+ORDER BY r.rolname;
+```
+
+Run step 3 before `hiresense-db-bootstrap`; while the runtime role still holds
+`TEMPORARY`, bootstrap stops before creating the schema. If validation still
+reports a `TEMPORARY` or database `CREATE` problem, confirm you connected to
+the intended branch and database and recheck steps 2 and 4 rather than
+loosening the check. If the database is shared and temporary tables are
+required there, use a dedicated Neon project, branch, or database for HireSense
+instead of weakening validation. To restore the default on a database you
+deliberately share again: `GRANT TEMPORARY ON DATABASE neondb TO PUBLIC;`.
+
+Before bootstrapping, select the exact staging project, branch, and database in
+Neon. Use read-only catalog queries to verify that the configured schema does
+not already exist and contains no tables:
+
+```sql
+SELECT nspname FROM pg_namespace WHERE nspname = 'hiresense';
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'hiresense';
+```
+
+If either query returns rows, stop and investigate; do not point bootstrap at
+that schema. The command refuses every existing schema, including an empty
+one, and performs no migration or overwrite. Take a staging backup before
+proceeding.
+
+For the one-time bootstrap process, provide these settings through a
+short-lived protected environment (not the deployed app's environment):
+
+| Variable | Value |
+| --- | --- |
+| `HIRESENSE_DATABASE_BOOTSTRAP_URL` | Direct Neon endpoint URI authenticated as `hiresense_bootstrap` |
+| `HIRESENSE_DATABASE_RUNTIME_ROLE` | `hiresense_runtime` |
+| `HIRESENSE_DATABASE_SCHEMA` | `hiresense` |
+| `HIRESENSE_DATABASE_SSLMODE` | `verify-full` where Neon certificate verification is available; otherwise at least `require` |
+
+Run the explicit command from the project environment:
+
+```powershell
+uv run hiresense-db-bootstrap
+```
+
+The bootstrap command requires the bootstrap URL and role name separately; it
+never falls back to `HIRESENSE_DATABASE_URL`. It creates only a new schema.
+Afterward, configure the restricted role's **pooled** Neon connection as
+`HIRESENSE_DATABASE_URL` and validate it without enabling managed HR or
+configuring object storage:
+
+```powershell
+uv run hiresense-db-validate
+```
+
+The validation command is read-only and checks that the current connection
+role is restricted, does not own the schema/tables, has only the required
+application grants, and sees the supported forced-RLS policies. Do not add the
+bootstrap URL to Cloud secrets. Keep `HIRESENSE_MANAGED_HR_ENABLED` unset or
+false; Cloud continues to render the authenticated synthetic demo without
+connecting to PostgreSQL.
+
+Use the pooled endpoint (`-pooler`) for `HIRESENSE_DATABASE_URL`. Each app
+transaction configures `search_path` and `hiresense.workspace_id` with
+transaction-local `set_config(..., true)` calls, so context is reset at commit
+or rollback and does not depend on session state. The explicit bootstrap may
+use Neon’s direct endpoint. The app validates forced row-level security on
+every tenant table and fails closed on unknown, incomplete, or unsupported
+schemas. Do not point it at a shared application schema.
+
+### Credential rotation
+
+If a database or API credential is pasted into chat, a terminal transcript, or
+another unapproved location, treat it as compromised. Rotate it in the
+provider's console, replace it in the protected secret store, restart/redeploy
+the service, verify the new credential, and revoke the old one. Rotate
+bootstrap and runtime credentials independently. Never log DSNs or print
+secret values; the bootstrap and validation commands emit only status messages.
 
 Use a private bucket with public access blocked and a bucket policy restricted
 to the app's required operations. Resume object keys are prefixed by the

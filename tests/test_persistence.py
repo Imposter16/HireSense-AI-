@@ -39,7 +39,7 @@ def write_pdf(tmp_path: Path, name: str = "resume.pdf") -> Path:
 
 
 def make_store(tmp_path: Path) -> HireSenseStore:
-    return HireSenseStore(tmp_path / "data")
+    return HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
 
 
 def make_result(jd: JDKeywords, pdf: Path, text: str = TEXT):
@@ -196,7 +196,7 @@ def test_data_directory_is_configurable(
     custom = tmp_path / "custom-data"
     monkeypatch.setenv("HIRESENSE_DATA_DIR", str(custom))
 
-    store = HireSenseStore()
+    store = HireSenseStore(workspace_id="a" * 64)
 
     assert store.data_dir == custom.resolve()
     assert store.database_path.is_file()

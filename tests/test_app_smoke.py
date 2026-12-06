@@ -25,6 +25,7 @@ from hiresense.store import HireSenseStore
 from pdf_factory import make_text_pdf
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE_ID = "a" * 64
 
 
 def find_button(app: AppTest, label: str):
@@ -55,7 +56,11 @@ def workspace(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
         HireSenseStore,
         "for_identity",
-        classmethod(lambda cls, identity, *, data_root=None: cls(data_dir)),
+        classmethod(
+            lambda cls, identity, *, data_root=None: cls(
+                data_dir, workspace_id=WORKSPACE_ID
+            )
+        ),
     )
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
     app.run()
@@ -191,7 +196,7 @@ def test_empty_dashboard_renders(workspace) -> None:
     assert list(app.exception) == []
     assert any("Your workspace is ready" in item.value for item in app.markdown)
     assert any(button.label == "Create job" for button in app.button)
-    assert HireSenseStore(data_dir).jobs.count() == 0
+    assert HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.count() == 0
 
 
 def test_sqlite_dev_mode_keeps_full_workspace_navigation(
@@ -222,7 +227,7 @@ def test_screening_page_requires_a_job(workspace) -> None:
 
 def test_screening_page_initializes_none_job_selection(workspace) -> None:
     app, data_dir = workspace
-    job = HireSenseStore(data_dir).jobs.create(
+    job = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
             must_have_skills=["Java"],
@@ -245,7 +250,7 @@ def test_screening_page_discards_staged_files_without_job_selection(
     workspace,
 ) -> None:
     app, data_dir = workspace
-    job = HireSenseStore(data_dir).jobs.create(
+    job = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
             must_have_skills=["Java"],
@@ -278,7 +283,7 @@ def test_screening_page_discards_staged_files_without_job_selection(
 
 def test_screening_page_reviews_files_for_valid_selected_job(workspace) -> None:
     app, data_dir = workspace
-    job = HireSenseStore(data_dir).jobs.create(
+    job = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
             must_have_skills=["Java"],
@@ -315,7 +320,7 @@ def test_screening_job_persists_through_upload_key_and_scan(
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="hiresense.ui.screening_page")
     app, data_dir = workspace
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     store.jobs.create(
         JDKeywords(
             job_title="Older role",
@@ -397,7 +402,7 @@ def test_screening_job_persists_through_upload_key_and_scan(
 
 def test_screening_page_recovers_from_invalid_job_id(workspace) -> None:
     app, data_dir = workspace
-    job = HireSenseStore(data_dir).jobs.create(
+    job = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
             must_have_skills=["Java"],
@@ -430,7 +435,7 @@ def test_screening_page_recovers_from_invalid_job_id(workspace) -> None:
 
 def test_screening_page_lists_active_jobs(workspace) -> None:
     app, data_dir = workspace
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     store.jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
@@ -452,7 +457,7 @@ def test_screening_page_lists_active_jobs(workspace) -> None:
 
 def seed_screening(data_dir: Path) -> tuple[int, int]:
     """Create one job, candidate and saved screening for UI tests."""
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     job = store.jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
@@ -505,7 +510,7 @@ def seed_candidate(
     final_score: float,
 ) -> int:
     """Add one more screened candidate to an existing job."""
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     pdf = data_dir.parent / filename
     pdf.write_bytes(make_text_pdf(f"{name} {email} Java SQL Docker"))
     intake = store.add_candidate_from_pdf(
@@ -563,7 +568,7 @@ def test_candidate_ranking_and_profile_render(workspace) -> None:
     ):
         find_button(app, action).click().run()
         assert list(app.exception) == []
-        saved = HireSenseStore(data_dir).candidates.get(candidate_id)
+        saved = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).candidates.get(candidate_id)
         assert saved is not None
         assert saved.review_status is status
         assert any(status.value in item.value for item in app.markdown)
@@ -579,7 +584,7 @@ def test_candidate_ranking_and_profile_render(workspace) -> None:
 
 def test_candidates_empty_job_has_no_export_message(workspace) -> None:
     app, data_dir = workspace
-    HireSenseStore(data_dir).jobs.create(
+    HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.create(
         JDKeywords(
             job_title="Backend Engineer",
             must_have_skills=["Java"],
@@ -649,7 +654,7 @@ def test_privacy_page_renders_and_clears_all_data(workspace) -> None:
     assert any(
         "not an autonomous hiring decision" in item.value for item in app.info
     )
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     assert store.candidates.count() == 1
     assert store.jobs.count() == 1
 
@@ -662,7 +667,7 @@ def test_privacy_page_renders_and_clears_all_data(workspace) -> None:
     find_button(app, "Delete all workspace data").click().run()
 
     assert list(app.exception) == []
-    cleared = HireSenseStore(data_dir)
+    cleared = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     assert cleared.candidates.count() == 0
     assert cleared.jobs.count() == 0
     assert cleared.screenings.count() == 0
@@ -686,7 +691,7 @@ def test_candidate_delete_from_profile(workspace) -> None:
     find_button(app, "Delete candidate").click().run()
 
     assert list(app.exception) == []
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     assert store.candidates.get(candidate_id) is None
     assert store.screenings.count() == 0
     assert list((data_dir / "uploads").iterdir()) == []
@@ -709,7 +714,7 @@ def test_delete_job_from_detail(workspace) -> None:
     find_button(app, "Yes, delete job").click().run()
 
     assert list(app.exception) == []
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     assert store.jobs.get(job_id) is None
     assert store.screenings.count() == 0
     assert store.candidates.get(candidate_id) is not None
@@ -733,7 +738,7 @@ def test_create_and_archive_job_through_ui(workspace) -> None:
     find_button(app, "Create job").click().run()
 
     assert list(app.exception) == []
-    store = HireSenseStore(data_dir)
+    store = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID)
     job = store.jobs.list()[0]
     assert job.title == "Backend Engineer"
     assert job.must_have_skills == ["Java", "SQL"]
@@ -749,5 +754,5 @@ def test_create_and_archive_job_through_ui(workspace) -> None:
 
     find_button(app, "Yes, archive").click().run()
     assert list(app.exception) == []
-    archived = HireSenseStore(data_dir).jobs.get(job.id)
+    archived = HireSenseStore(data_dir, workspace_id=WORKSPACE_ID).jobs.get(job.id)
     assert archived is not None and archived.archived_at is not None

@@ -16,7 +16,7 @@ PDF_TEXT_TWO = "Python APIs professional backend experience resume text two"
 
 
 def make_store(tmp_path: Path) -> HireSenseStore:
-    return HireSenseStore(tmp_path / "data")
+    return HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
 
 
 def make_jd(title: str = "Backend Engineer") -> JDKeywords:

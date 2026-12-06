@@ -60,7 +60,7 @@ def make_jd() -> JDKeywords:
 def make_workspace(
     tmp_path: Path, settings: Settings | None = None
 ) -> tuple[ScreeningWorkspace, HireSenseStore]:
-    store = HireSenseStore(tmp_path / "data")
+    store = HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
     return ScreeningWorkspace(store, settings or make_settings()), store
 
 

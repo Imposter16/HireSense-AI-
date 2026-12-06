@@ -15,7 +15,7 @@ from pdf_factory import make_text_pdf
 
 
 def make_store(tmp_path: Path) -> HireSenseStore:
-    return HireSenseStore(tmp_path / "data")
+    return HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
 
 
 def write_pdf(tmp_path: Path, name: str, text: str) -> Path:

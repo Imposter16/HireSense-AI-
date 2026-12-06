@@ -32,7 +32,15 @@ class StorageError(Exception):
 class ResumeStorage:
     """Store PDF bytes under ``<data_dir>/uploads`` without duplicates."""
 
-    def __init__(self, data_dir: str | Path) -> None:
+    def __init__(
+        self, data_dir: str | Path, *, workspace_id: str | None = None
+    ) -> None:
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise StorageConfigurationError(
+                "Local resume storage requires an explicit workspace "
+                "identity."
+            )
+        self.workspace_id = workspace_id.strip()
         self.data_dir = Path(data_dir).resolve()
         self.uploads_dir = self.data_dir / "uploads"
 

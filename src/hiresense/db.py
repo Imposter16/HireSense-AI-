@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from hiresense.config import (
-    ManagedStorageConfig,
+    PostgresConfig,
     StorageConfigurationError,
 )
 
@@ -271,10 +271,19 @@ class PostgresDatabase:
 
     def __init__(
         self,
-        settings: ManagedStorageConfig,
-        workspace_id: str,
+        settings: PostgresConfig,
+        workspace_id: str | None = None,
     ) -> None:
+        schema = settings.database_schema
         if (
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,62}", schema)
+            or schema.lower() in {"public", "information_schema"}
+            or schema.lower().startswith("pg_")
+        ):
+            raise StorageConfigurationError(
+                "A dedicated, non-system PostgreSQL schema is required."
+            )
+        if workspace_id is not None and (
             len(workspace_id) != 64
             or any(char not in "0123456789abcdef" for char in workspace_id)
         ):
@@ -317,16 +326,19 @@ class PostgresDatabase:
         )
 
     def _connect(self) -> Any:
-        try:
-            import psycopg
-            from psycopg.rows import dict_row
+        # Keep driver imports outside the connection handler: a missing or
+        # broken psycopg install is not a database/network failure, and
+        # reporting it as one hides the real cause of startup problems.
+        import psycopg
+        from psycopg.rows import dict_row
 
+        try:
             return psycopg.connect(
                 self.settings.database_url,
                 sslmode=self.settings.database_sslmode,
                 row_factory=dict_row,
             )
-        except Exception:  # noqa: BLE001 - never echo a DSN or credential
+        except psycopg.Error:  # noqa: BLE001 - never echo a DSN or credential
             raise StorageConfigurationError(
                 "Managed PostgreSQL is unavailable. Check the private "
                 "connection settings and network access."
@@ -334,14 +346,16 @@ class PostgresDatabase:
 
     @contextmanager
     def connection(self) -> Iterator[_PostgresConnection]:
-        from psycopg import sql
+        if self.workspace_id is None:
+            raise StorageConfigurationError(
+                "A verified workspace is required for PostgreSQL access."
+            )
 
         raw = self._connect()
         try:
             raw.execute(
-                sql.SQL("SET search_path TO {}, pg_catalog").format(
-                    sql.Identifier(self.settings.database_schema)
-                )
+                "SELECT set_config('search_path', %s, true)",
+                (self._search_path_value(),),
             )
             raw.execute(
                 "SELECT set_config('hiresense.workspace_id', %s, true)",
@@ -355,41 +369,617 @@ class PostgresDatabase:
         finally:
             raw.close()
 
-    def initialize(self) -> None:
-        """Create a fresh dedicated schema or validate the known schema."""
+    def _search_path_value(self) -> str:
+        schema = self.settings.database_schema.replace('"', '""')
+        return f'pg_catalog, "{schema}"'
+
+    def _bootstrap_search_path_value(self) -> str:
+        """Resolve unqualified bootstrap DDL to the application schema.
+
+        ``pg_catalog`` is searched implicitly first when it is absent from
+        ``search_path``, but an explicit entry keeps its listed position. The
+        runtime keeps it first; bootstrap places the empty target schema
+        first so ``CREATE TABLE``/``CREATE INDEX`` never target
+        ``pg_catalog``, where the bootstrap role has no ``CREATE``.
+        """
+        schema = self.settings.database_schema.replace('"', '""')
+        return f'"{schema}", pg_catalog'
+
+    def bootstrap(self, runtime_role: str) -> None:
+        """Create a fresh schema using this instance's privileged connection."""
         from psycopg import sql
+
+        if (
+            not runtime_role
+            or not runtime_role[0].isalpha()
+            or not runtime_role.replace("_", "").isalnum()
+        ):
+            raise StorageConfigurationError(
+                "The PostgreSQL runtime role name is invalid."
+            )
 
         raw = self._connect()
         try:
+            bootstrap_role = raw.execute(
+                """
+                SELECT roles.rolname AS role_name, rolsuper, rolbypassrls,
+                       rolcreatedb, rolcreaterole, rolinherit,
+                       has_database_privilege(
+                           current_user, current_database(), 'CREATE'
+                       ) AS database_create,
+                       EXISTS (
+                           SELECT 1 FROM pg_auth_members
+                           WHERE member = roles.oid
+                       ) AS has_role_memberships
+                FROM pg_roles AS roles WHERE rolname = current_user
+                """
+            ).fetchone()
+            if bootstrap_role is None or any(
+                bootstrap_role[name]
+                for name in (
+                    "rolsuper",
+                    "rolbypassrls",
+                    "rolcreatedb",
+                    "rolcreaterole",
+                    "rolinherit",
+                    "has_role_memberships",
+                )
+            ) or not bootstrap_role["database_create"]:
+                raise StorageConfigurationError(
+                    "Use a dedicated NOINHERIT, non-superuser bootstrap role "
+                    "with database CREATE and without role memberships or "
+                    "BYPASSRLS."
+                )
+            if bootstrap_role["role_name"] == runtime_role:
+                raise StorageConfigurationError(
+                    "The bootstrap and runtime PostgreSQL roles must be "
+                    "different."
+                )
+
+            runtime = raw.execute(
+                """
+                SELECT oid, rolcanlogin, rolsuper, rolbypassrls, rolcreatedb,
+                       rolcreaterole, rolinherit,
+                       has_database_privilege(
+                           oid, current_database(), 'CREATE'
+                       ) AS database_create,
+                       has_database_privilege(
+                           oid, current_database(), 'TEMPORARY'
+                       ) AS database_temp,
+                       EXISTS (
+                           SELECT 1
+                           FROM pg_namespace ns
+                           WHERE ns.nspname <> 'information_schema'
+                             AND left(ns.nspname, 3) <> 'pg_'
+                             AND has_schema_privilege(oid, ns.oid, 'CREATE')
+                       ) AS any_schema_create
+                FROM pg_roles WHERE rolname = %s
+                """,
+                (runtime_role,),
+            ).fetchone()
+            if (
+                runtime is None
+                or not runtime["rolcanlogin"]
+                or runtime["rolsuper"]
+                or runtime["rolbypassrls"]
+                or runtime["rolcreatedb"]
+                or runtime["rolcreaterole"]
+                or runtime["rolinherit"]
+                or runtime["database_create"]
+                or runtime["database_temp"]
+                or runtime["any_schema_create"]
+            ):
+                raise StorageConfigurationError(
+                    "The pre-created runtime role must be LOGIN, "
+                    "non-superuser, "
+                    "NOINHERIT, NOCREATEDB, NOCREATEROLE, and NOBYPASSRLS."
+                )
+            membership = raw.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_auth_members
+                    WHERE member = %s
+                ) AS has_role_memberships
+                """,
+                (runtime["oid"],),
+            ).fetchone()
+            if membership is None or membership["has_role_memberships"]:
+                raise StorageConfigurationError(
+                    "The runtime role must not inherit privileges from other "
+                    "PostgreSQL roles."
+                )
+
+            schema_exists = raw.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = %s) "
+                "AS schema_exists",
+                (self.settings.database_schema,),
+            ).fetchone()
+            if schema_exists is None or schema_exists["schema_exists"]:
+                raise StorageConfigurationError(
+                    "Bootstrap only creates a new, absent schema. Existing "
+                    "schemas are never migrated or overwritten."
+                )
+
             raw.execute(
-                sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(
+                sql.SQL("CREATE SCHEMA {}").format(
                     sql.Identifier(self.settings.database_schema)
                 )
             )
+            raw.execute(
+                "SELECT set_config('search_path', %s, true)",
+                (self._bootstrap_search_path_value(),),
+            )
+            connection = _PostgresConnection(raw)
+            self._create_application_tables(connection)
+            for table in self._TABLES:
+                connection.execute(
+                    f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
+                )
+                connection.execute(
+                    f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"
+                )
+                connection.execute(
+                    f"""
+                    CREATE POLICY hiresense_workspace_isolation ON {table}
+                    USING (workspace_id =
+                           current_setting('hiresense.workspace_id', true))
+                    WITH CHECK (workspace_id =
+                                current_setting('hiresense.workspace_id', true))
+                    """
+                )
+            connection.execute(
+                "INSERT INTO hiresense_schema_meta (singleton, version) "
+                "VALUES (1, ?)",
+                (POSTGRES_SCHEMA_VERSION,),
+            )
+
+            schema_identifier = sql.Identifier(self.settings.database_schema)
+            role_identifier = sql.Identifier(runtime_role)
+            table_identifiers = sql.SQL(", ").join(
+                sql.Identifier(table) for table in self._TABLES
+            )
+            raw.execute(
+                sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC").format(
+                    schema_identifier
+                )
+            )
+            raw.execute(
+                sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                    schema_identifier, role_identifier
+                )
+            )
+            raw.execute(
+                sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(
+                    schema_identifier, role_identifier
+                )
+            )
+            raw.execute(
+                sql.SQL("GRANT SELECT ON TABLE {} TO {}").format(
+                    sql.Identifier("hiresense_schema_meta"), role_identifier
+                )
+            )
+            raw.execute(
+                sql.SQL(
+                    "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {} TO {}"
+                ).format(table_identifiers, role_identifier)
+            )
+            raw.execute(
+                sql.SQL(
+                    "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {} TO {}"
+                ).format(schema_identifier, role_identifier)
+            )
             raw.commit()
-        except Exception:  # noqa: BLE001 - suppress DSN-bearing errors
+        except StorageConfigurationError:
+            raw.rollback()
+            raise
+        except Exception:  # noqa: BLE001 - never echo a DSN or credential
             raw.rollback()
             raise StorageConfigurationError(
-                "The managed PostgreSQL schema could not be prepared."
+                "PostgreSQL bootstrap failed. Verify the one-time bootstrap "
+                "permissions and that the target schema is new."
             ) from None
         finally:
             raw.close()
 
+    @classmethod
+    def _create_application_tables(
+        cls, connection: _PostgresConnection
+    ) -> None:
+        connection.execute(
+            """
+            CREATE TABLE hiresense_schema_meta (
+                singleton SMALLINT PRIMARY KEY CHECK (singleton = 1),
+                version INTEGER NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT
+                    current_setting('hiresense.workspace_id', true),
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                must_have_skills TEXT NOT NULL,
+                nice_to_have_skills TEXT NOT NULL,
+                min_experience_years INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                location TEXT NOT NULL DEFAULT '',
+                employment_type TEXT NOT NULL DEFAULT '',
+                archived_at TEXT,
+                UNIQUE (workspace_id, id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE candidates (
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT
+                    current_setting('hiresense.workspace_id', true),
+                name TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                review_status TEXT NOT NULL DEFAULT 'Needs Review'
+                    CHECK (review_status IN
+                        ('Needs Review', 'Shortlisted', 'Rejected', 'On Hold')),
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (workspace_id, id)
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE resume_files (
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT
+                    current_setting('hiresense.workspace_id', true),
+                candidate_id BIGINT NOT NULL,
+                original_filename TEXT NOT NULL,
+                stored_path TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                size_bytes BIGINT NOT NULL,
+                page_count INTEGER,
+                created_at TEXT NOT NULL,
+                UNIQUE (workspace_id, id),
+                UNIQUE (workspace_id, candidate_id, sha256),
+                FOREIGN KEY (workspace_id, candidate_id)
+                    REFERENCES candidates(workspace_id, id) ON DELETE CASCADE
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE screening_results (
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT
+                    current_setting('hiresense.workspace_id', true),
+                job_id BIGINT NOT NULL,
+                candidate_id BIGINT NOT NULL,
+                resume_file_id BIGINT NOT NULL,
+                experience_years DOUBLE PRECISION NOT NULL,
+                keyword_score DOUBLE PRECISION NOT NULL,
+                llm_score INTEGER NOT NULL,
+                final_score DOUBLE PRECISION NOT NULL,
+                matched_must_have TEXT NOT NULL,
+                matched_nice_to_have TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                employment_history TEXT NOT NULL DEFAULT '[]',
+                employment_history_extracted BOOLEAN NOT NULL DEFAULT FALSE,
+                UNIQUE (workspace_id, id),
+                UNIQUE (workspace_id, job_id, resume_file_id),
+                FOREIGN KEY (workspace_id, job_id)
+                    REFERENCES jobs(workspace_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (workspace_id, candidate_id)
+                    REFERENCES candidates(workspace_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (workspace_id, resume_file_id)
+                    REFERENCES resume_files(workspace_id, id) ON DELETE CASCADE
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE duplicate_decisions (
+                id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                workspace_id TEXT NOT NULL DEFAULT
+                    current_setting('hiresense.workspace_id', true),
+                candidate_id BIGINT NOT NULL,
+                matched_candidate_id BIGINT NOT NULL,
+                decision TEXT NOT NULL
+                    CHECK (decision IN ('linked', 'ignored')),
+                created_at TEXT NOT NULL,
+                UNIQUE (workspace_id, candidate_id, matched_candidate_id),
+                FOREIGN KEY (workspace_id, candidate_id)
+                    REFERENCES candidates(workspace_id, id) ON DELETE CASCADE,
+                FOREIGN KEY (workspace_id, matched_candidate_id)
+                    REFERENCES candidates(workspace_id, id) ON DELETE CASCADE
+            )
+            """
+        )
+        for name, table, columns in (
+            ("idx_jobs_workspace", "jobs", "workspace_id, id"),
+            ("idx_candidates_email", "candidates", "workspace_id, email"),
+            ("idx_candidates_phone", "candidates", "workspace_id, phone"),
+            ("idx_resume_files_sha", "resume_files", "workspace_id, sha256"),
+            (
+                "idx_screenings_job",
+                "screening_results",
+                "workspace_id, job_id",
+            ),
+            (
+                "idx_screenings_candidate",
+                "screening_results",
+                "workspace_id, candidate_id",
+            ),
+            ("idx_duplicates_workspace", "duplicate_decisions", "workspace_id, id"),
+        ):
+            connection.execute(
+                f"CREATE INDEX {name} ON {table} ({columns})"
+            )
+
+    def initialize(self) -> None:
+        """Validate the pre-bootstrapped schema without changing it."""
+        try:
+            self._validate_schema()
+        except StorageConfigurationError:
+            raise
+        except Exception:  # noqa: BLE001 - prevent driver details leaking DSNs
+            raise StorageConfigurationError(
+                "PostgreSQL schema validation failed. Verify the restricted "
+                "runtime role and supported schema configuration."
+            ) from None
+
+    def _validate_schema(self) -> None:
         with self.connection() as connection:
             role = connection.execute(
                 """
-                SELECT rolsuper, rolbypassrls
-                FROM pg_roles WHERE rolname = current_user
+                SELECT roles.oid, rolsuper, rolbypassrls, rolcreatedb,
+                       rolcreaterole, rolinherit,
+                       EXISTS (
+                           SELECT 1 FROM pg_auth_members
+                           WHERE member = roles.oid
+                       ) AS has_role_memberships
+                FROM pg_roles AS roles WHERE rolname = current_user
                 """
             ).fetchone()
-            if (
-                role is None
-                or role["rolsuper"]
-                or role["rolbypassrls"]
+            if role is None or any(
+                role[name]
+                for name in (
+                    "rolsuper",
+                    "rolbypassrls",
+                    "rolcreatedb",
+                    "rolcreaterole",
+                    "rolinherit",
+                    "has_role_memberships",
+                )
             ):
                 raise StorageConfigurationError(
-                    "Use a dedicated non-superuser PostgreSQL role without "
-                    "BYPASSRLS for the application."
+                    "The runtime PostgreSQL role must be non-superuser, "
+                    "NOBYPASSRLS, NOCREATEDB, and NOCREATEROLE."
+                )
+
+            schema_info = connection.execute(
+                """
+                SELECT n.nspowner = r.oid AS schema_owner,
+                       has_schema_privilege(r.oid, n.oid, 'CREATE')
+                           AS schema_create,
+                       EXISTS (
+                           SELECT 1
+                           FROM pg_namespace other_ns
+                           WHERE other_ns.nspname <> 'information_schema'
+                             AND left(other_ns.nspname, 3) <> 'pg_'
+                             AND has_schema_privilege(
+                                 r.oid, other_ns.oid, 'CREATE'
+                             )
+                       ) AS any_schema_create,
+                       has_database_privilege(
+                           r.oid, current_database(), 'CREATE'
+                       ) AS database_create,
+                       has_database_privilege(
+                           r.oid, current_database(), 'TEMPORARY'
+                       ) AS database_temp,
+                       pg_has_role(r.oid, n.nspowner, 'MEMBER')
+                           AS inherits_schema_owner
+                FROM pg_namespace n
+                JOIN pg_roles r ON r.rolname = current_user
+                WHERE n.nspname = ?
+                """,
+                (self.settings.database_schema,),
+            ).fetchone()
+            if schema_info is None:
+                raise StorageConfigurationError(
+                    "The configured PostgreSQL schema has not been "
+                    "bootstrapped; runtime startup never creates it."
+                )
+            if any(
+                schema_info[name]
+                for name in (
+                    "schema_owner",
+                    "schema_create",
+                    "any_schema_create",
+                    "database_create",
+                    "database_temp",
+                    "inherits_schema_owner",
+                )
+            ):
+                raise StorageConfigurationError(
+                    "The runtime PostgreSQL role must not own the schema, "
+                    "inherit its owner's role, or have schema/database CREATE."
+                )
+
+            table_ownership = connection.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_class cls
+                    JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+                    WHERE ns.nspname = ?
+                      AND cls.relname = ANY(?)
+                      AND cls.relowner = ?
+                ) AS owns_tables
+                """,
+                (
+                    self.settings.database_schema,
+                    [*self._TABLES, "hiresense_schema_meta"],
+                    role["oid"],
+                ),
+            ).fetchone()
+            if table_ownership is None or table_ownership["owns_tables"]:
+                raise StorageConfigurationError(
+                    "The runtime PostgreSQL role must not own application "
+                    "tables."
+                )
+
+            application_grants = connection.execute(
+                """
+                SELECT bool_and(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'SELECT'
+                       )) AS can_select,
+                       bool_and(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'INSERT'
+                       )) AS can_insert,
+                       bool_and(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'UPDATE'
+                       )) AS can_update,
+                       bool_and(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'DELETE'
+                       )) AS can_delete,
+                       bool_or(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'TRUNCATE'
+                       )) AS can_truncate,
+                       bool_or(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'REFERENCES'
+                       )) AS can_references,
+                       bool_or(has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' || quote_ident(table_name),
+                           'TRIGGER'
+                       )) AS can_trigger
+                FROM unnest(?::text[]) AS app_tables(table_name)
+                """,
+                (
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    list(self._TABLES),
+                ),
+            ).fetchone()
+            metadata_grants = connection.execute(
+                """
+                SELECT has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' ||
+                               quote_ident('hiresense_schema_meta'),
+                           'SELECT'
+                       ) AS can_select,
+                       has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' ||
+                               quote_ident('hiresense_schema_meta'),
+                           'INSERT'
+                       ) AS can_insert,
+                       has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' ||
+                               quote_ident('hiresense_schema_meta'),
+                           'UPDATE'
+                       ) AS can_update,
+                       has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' ||
+                               quote_ident('hiresense_schema_meta'),
+                           'DELETE'
+                       ) AS can_delete,
+                       has_table_privilege(
+                           current_user,
+                           quote_ident(?) || '.' ||
+                               quote_ident('hiresense_schema_meta'),
+                           'TRUNCATE'
+                       ) AS can_truncate
+                """,
+                (
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                    self.settings.database_schema,
+                ),
+            ).fetchone()
+            sequence_grants = connection.execute(
+                """
+                SELECT COALESCE(bool_and(has_sequence_privilege(
+                           current_user, cls.oid, 'USAGE'
+                       )), true) AS can_use_sequences,
+                       COALESCE(bool_and(has_sequence_privilege(
+                           current_user, cls.oid, 'SELECT'
+                       )), true) AS can_select_sequences,
+                       COALESCE(bool_or(has_sequence_privilege(
+                           current_user, cls.oid, 'UPDATE'
+                       )), false) AS can_update_sequences
+                FROM pg_class cls
+                JOIN pg_namespace ns ON ns.oid = cls.relnamespace
+                WHERE ns.nspname = ? AND cls.relkind = 'S'
+                """,
+                (self.settings.database_schema,),
+            ).fetchone()
+            if (
+                application_grants is None
+                or not all(
+                    application_grants[name]
+                    for name in (
+                        "can_select",
+                        "can_insert",
+                        "can_update",
+                        "can_delete",
+                    )
+                )
+                or any(
+                    application_grants[name]
+                    for name in (
+                        "can_truncate",
+                        "can_references",
+                        "can_trigger",
+                    )
+                )
+                or metadata_grants is None
+                or not metadata_grants["can_select"]
+                or any(
+                    metadata_grants[name]
+                    for name in (
+                        "can_insert",
+                        "can_update",
+                        "can_delete",
+                        "can_truncate",
+                    )
+                )
+                or sequence_grants is None
+                or not sequence_grants["can_use_sequences"]
+                or not sequence_grants["can_select_sequences"]
+                or sequence_grants["can_update_sequences"]
+            ):
+                raise StorageConfigurationError(
+                    "The runtime PostgreSQL role has missing or excessive "
+                    "application privileges."
                 )
 
             existing = {
@@ -403,6 +993,11 @@ class PostgresDatabase:
                     (self.settings.database_schema,),
                 ).fetchall()
             }
+            if not existing:
+                raise StorageConfigurationError(
+                    "The PostgreSQL schema is empty; run the explicit "
+                    "hiresense-db-bootstrap command before application startup."
+                )
             if existing:
                 if "hiresense_schema_meta" not in existing:
                     raise StorageConfigurationError(
@@ -459,184 +1054,3 @@ class PostgresDatabase:
                         "PostgreSQL tenant row-level security is missing or "
                         "disabled; no application data was accessed."
                     )
-                return
-
-            connection.execute(
-                """
-                CREATE TABLE hiresense_schema_meta (
-                    singleton SMALLINT PRIMARY KEY CHECK (singleton = 1),
-                    version INTEGER NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE jobs (
-                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    workspace_id TEXT NOT NULL DEFAULT
-                        current_setting('hiresense.workspace_id', true),
-                    title TEXT NOT NULL,
-                    description TEXT NOT NULL,
-                    must_have_skills TEXT NOT NULL,
-                    nice_to_have_skills TEXT NOT NULL,
-                    min_experience_years INTEGER NOT NULL,
-                    created_at TEXT NOT NULL,
-                    location TEXT NOT NULL DEFAULT '',
-                    employment_type TEXT NOT NULL DEFAULT '',
-                    archived_at TEXT,
-                    UNIQUE (workspace_id, id)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE candidates (
-                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    workspace_id TEXT NOT NULL DEFAULT
-                        current_setting('hiresense.workspace_id', true),
-                    name TEXT NOT NULL,
-                    email TEXT NOT NULL DEFAULT '',
-                    phone TEXT NOT NULL DEFAULT '',
-                    review_status TEXT NOT NULL DEFAULT 'Needs Review'
-                        CHECK (review_status IN
-                            ('Needs Review', 'Shortlisted', 'Rejected',
-                             'On Hold')),
-                    notes TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE (workspace_id, id)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE resume_files (
-                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    workspace_id TEXT NOT NULL DEFAULT
-                        current_setting('hiresense.workspace_id', true),
-                    candidate_id BIGINT NOT NULL,
-                    original_filename TEXT NOT NULL,
-                    stored_path TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    size_bytes BIGINT NOT NULL,
-                    page_count INTEGER,
-                    created_at TEXT NOT NULL,
-                    UNIQUE (workspace_id, id),
-                    UNIQUE (workspace_id, candidate_id, sha256),
-                    FOREIGN KEY (workspace_id, candidate_id)
-                        REFERENCES candidates(workspace_id, id)
-                        ON DELETE CASCADE
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE screening_results (
-                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    workspace_id TEXT NOT NULL DEFAULT
-                        current_setting('hiresense.workspace_id', true),
-                    job_id BIGINT NOT NULL,
-                    candidate_id BIGINT NOT NULL,
-                    resume_file_id BIGINT NOT NULL,
-                    experience_years DOUBLE PRECISION NOT NULL,
-                    keyword_score DOUBLE PRECISION NOT NULL,
-                    llm_score INTEGER NOT NULL,
-                    final_score DOUBLE PRECISION NOT NULL,
-                    matched_must_have TEXT NOT NULL,
-                    matched_nice_to_have TEXT NOT NULL,
-                    reason TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    employment_history TEXT NOT NULL DEFAULT '[]',
-                    employment_history_extracted BOOLEAN NOT NULL DEFAULT FALSE,
-                    UNIQUE (workspace_id, id),
-                    UNIQUE (workspace_id, job_id, resume_file_id),
-                    FOREIGN KEY (workspace_id, job_id)
-                        REFERENCES jobs(workspace_id, id) ON DELETE CASCADE,
-                    FOREIGN KEY (workspace_id, candidate_id)
-                        REFERENCES candidates(workspace_id, id)
-                        ON DELETE CASCADE,
-                    FOREIGN KEY (workspace_id, resume_file_id)
-                        REFERENCES resume_files(workspace_id, id)
-                        ON DELETE CASCADE
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE duplicate_decisions (
-                    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    workspace_id TEXT NOT NULL DEFAULT
-                        current_setting('hiresense.workspace_id', true),
-                    candidate_id BIGINT NOT NULL,
-                    matched_candidate_id BIGINT NOT NULL,
-                    decision TEXT NOT NULL
-                        CHECK (decision IN ('linked', 'ignored')),
-                    created_at TEXT NOT NULL,
-                    UNIQUE (workspace_id, candidate_id, matched_candidate_id),
-                    FOREIGN KEY (workspace_id, candidate_id)
-                        REFERENCES candidates(workspace_id, id)
-                        ON DELETE CASCADE,
-                    FOREIGN KEY (workspace_id, matched_candidate_id)
-                        REFERENCES candidates(workspace_id, id)
-                        ON DELETE CASCADE
-                )
-                """
-            )
-            for name, table, columns in (
-                ("idx_jobs_workspace", "jobs", "workspace_id, id"),
-                (
-                    "idx_candidates_email",
-                    "candidates",
-                    "workspace_id, email",
-                ),
-                (
-                    "idx_candidates_phone",
-                    "candidates",
-                    "workspace_id, phone",
-                ),
-                (
-                    "idx_resume_files_sha",
-                    "resume_files",
-                    "workspace_id, sha256",
-                ),
-                (
-                    "idx_screenings_job",
-                    "screening_results",
-                    "workspace_id, job_id",
-                ),
-                (
-                    "idx_screenings_candidate",
-                    "screening_results",
-                    "workspace_id, candidate_id",
-                ),
-                (
-                    "idx_duplicates_workspace",
-                    "duplicate_decisions",
-                    "workspace_id, id",
-                ),
-            ):
-                connection.execute(
-                    f"CREATE INDEX {name} ON {table} ({columns})"
-                )
-
-            for table in self._TABLES:
-                connection.execute(
-                    f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"
-                )
-                connection.execute(
-                    f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"
-                )
-                connection.execute(
-                    f"""
-                    CREATE POLICY hiresense_workspace_isolation ON {table}
-                    USING (workspace_id =
-                           current_setting('hiresense.workspace_id', true))
-                    WITH CHECK (workspace_id =
-                                current_setting('hiresense.workspace_id', true))
-                    """
-                )
-            connection.execute(
-                "INSERT INTO hiresense_schema_meta (singleton, version) "
-                "VALUES (1, ?)",
-                (POSTGRES_SCHEMA_VERSION,),
-            )

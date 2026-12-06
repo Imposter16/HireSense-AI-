@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def make_store(tmp_path: Path) -> HireSenseStore:
-    return HireSenseStore(tmp_path / "data")
+    return HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
 
 
 def make_jd() -> JDKeywords:

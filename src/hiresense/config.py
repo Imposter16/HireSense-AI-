@@ -55,12 +55,21 @@ class Settings:
 
 
 @dataclass(frozen=True, slots=True)
-class ManagedStorageConfig:
-    """Provider-neutral PostgreSQL and private S3-compatible settings."""
+class PostgresConfig:
+    """PostgreSQL connection settings with a redacted representation."""
 
     database_url: str
     database_sslmode: str
     database_schema: str
+
+    def __repr__(self) -> str:
+        return "PostgresConfig(<secrets redacted>)"
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedStorageConfig(PostgresConfig):
+    """Provider-neutral PostgreSQL and private S3-compatible settings."""
+
     s3_endpoint_url: str
     s3_bucket: str
     s3_region: str
@@ -138,17 +147,109 @@ def _storage_value(env_name: str, secret_name: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def managed_storage_config() -> ManagedStorageConfig:
-    """Load managed backend settings without reading ``.env`` or logging them."""
-    database_url = _storage_value("HIRESENSE_DATABASE_URL", "database_url")
-    sslmode = (
-        _storage_value("HIRESENSE_DATABASE_SSLMODE", "database_sslmode")
-        or "verify-full"
-    ).lower()
+def _postgres_config(
+    database_url: str | None,
+    url_variable: str,
+) -> PostgresConfig:
+    if not database_url:
+        raise StorageConfigurationError(
+            f"{url_variable} is required for PostgreSQL configuration."
+        )
+    configured_sslmode = _storage_value(
+        "HIRESENSE_DATABASE_SSLMODE", "database_sslmode"
+    )
     schema = (
         _storage_value("HIRESENSE_DATABASE_SCHEMA", "database_schema")
         or "hiresense"
     )
+    try:
+        parsed_database = urlsplit(database_url)
+        query_sslmode = parse_qs(parsed_database.query).get("sslmode", [])
+        sslmode = (
+            configured_sslmode
+            or (query_sslmode[-1] if query_sslmode else "verify-full")
+        ).lower()
+        database_port = parsed_database.port
+    except ValueError as exc:
+        raise StorageConfigurationError(
+            "PostgreSQL connection URL is invalid."
+        ) from exc
+
+    if parsed_database.scheme not in {"postgres", "postgresql"}:
+        raise StorageConfigurationError(
+            f"{url_variable} must use PostgreSQL."
+        )
+    if not parsed_database.hostname:
+        raise StorageConfigurationError(
+            f"{url_variable} must include a PostgreSQL host."
+        )
+    if not parsed_database.path.strip("/"):
+        raise StorageConfigurationError(
+            f"{url_variable} must include a database name."
+        )
+    if database_port is not None and not 1 <= database_port <= 65535:
+        raise StorageConfigurationError(
+            "PostgreSQL connection URL contains an invalid port."
+        )
+    if sslmode not in {"require", "verify-ca", "verify-full"}:
+        raise StorageConfigurationError(
+            "PostgreSQL TLS is required; use sslmode=require or stronger."
+        )
+    if (
+        not schema
+        or not schema[0].isalpha()
+        or not schema.replace("_", "").isalnum()
+        or len(schema) > 63
+        or schema.lower() in {"public", "information_schema"}
+        or schema.lower().startswith("pg_")
+    ):
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_SCHEMA must be a dedicated, non-system "
+            "PostgreSQL schema identifier."
+        )
+
+    return PostgresConfig(
+        database_url=database_url,
+        database_sslmode=sslmode,
+        database_schema=schema,
+    )
+
+
+def bootstrap_database_config() -> PostgresConfig:
+    """Read the privileged one-off bootstrap DSN; never fall back to runtime."""
+    value = _storage_value(
+        "HIRESENSE_DATABASE_BOOTSTRAP_URL", "bootstrap_database_url"
+    )
+    return _postgres_config(value, "HIRESENSE_DATABASE_BOOTSTRAP_URL")
+
+
+def runtime_database_config() -> PostgresConfig:
+    """Read the restricted application DSN without requiring object storage."""
+    value = _storage_value("HIRESENSE_DATABASE_URL", "database_url")
+    return _postgres_config(value, "HIRESENSE_DATABASE_URL")
+
+
+def database_runtime_role() -> str:
+    """Return the pre-created restricted role name used by the app."""
+    role = _storage_value(
+        "HIRESENSE_DATABASE_RUNTIME_ROLE", "database_runtime_role"
+    )
+    if (
+        not role
+        or len(role) > 63
+        or not role[0].isalpha()
+        or not role.replace("_", "").isalnum()
+    ):
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_RUNTIME_ROLE must name a pre-created "
+            "PostgreSQL runtime role."
+        )
+    return role
+
+
+def managed_storage_config() -> ManagedStorageConfig:
+    """Load managed backend settings without reading ``.env`` or logging them."""
+    database_url = _storage_value("HIRESENSE_DATABASE_URL", "database_url")
     endpoint = _storage_value("HIRESENSE_S3_ENDPOINT_URL", "s3_endpoint_url")
     bucket = _storage_value("HIRESENSE_S3_BUCKET", "s3_bucket")
     region = _storage_value("HIRESENSE_S3_REGION", "s3_region")
@@ -179,41 +280,18 @@ def managed_storage_config() -> ManagedStorageConfig:
             "Managed storage is not configured. Set: " + ", ".join(missing)
         )
 
+    postgres = _postgres_config(database_url, "HIRESENSE_DATABASE_URL")
     try:
-        parsed_database = urlsplit(database_url or "")
-        query_sslmode = parse_qs(parsed_database.query).get("sslmode", [])
-        if query_sslmode:
-            sslmode = query_sslmode[-1].lower()
         parsed_endpoint = urlsplit(endpoint or "")
-        database_port = parsed_database.port
         endpoint_port = parsed_endpoint.port
     except ValueError as exc:
         raise StorageConfigurationError(
             "Managed storage URLs are invalid."
         ) from exc
 
-    if parsed_database.scheme not in {"postgres", "postgresql"}:
+    if endpoint_port is not None and not 1 <= endpoint_port <= 65535:
         raise StorageConfigurationError(
-            "HIRESENSE_DATABASE_URL must use PostgreSQL."
-        )
-    if not parsed_database.hostname:
-        raise StorageConfigurationError(
-            "HIRESENSE_DATABASE_URL must include a PostgreSQL host."
-        )
-    if not parsed_database.path.strip("/"):
-        raise StorageConfigurationError(
-            "HIRESENSE_DATABASE_URL must include a database name."
-        )
-    if (
-        (database_port is not None and not 1 <= database_port <= 65535)
-        or (endpoint_port is not None and not 1 <= endpoint_port <= 65535)
-    ):
-        raise StorageConfigurationError(
-            "Managed storage URLs contain an invalid port."
-        )
-    if sslmode not in {"require", "verify-ca", "verify-full"}:
-        raise StorageConfigurationError(
-            "PostgreSQL TLS is required; use sslmode=require or stronger."
+            "Managed object-storage URL contains an invalid port."
         )
     if (
         parsed_endpoint.scheme != "https"
@@ -232,20 +310,10 @@ def managed_storage_config() -> ManagedStorageConfig:
         raise StorageConfigurationError(
             "HIRESENSE_S3_BUCKET must be a single valid bucket name."
         )
-    if (
-        not schema
-        or not schema[0].isalpha()
-        or not schema.replace("_", "").isalnum()
-        or len(schema) > 63
-    ):
-        raise StorageConfigurationError(
-            "HIRESENSE_DATABASE_SCHEMA must be a simple PostgreSQL identifier."
-        )
-
     return ManagedStorageConfig(
-        database_url=database_url or "",
-        database_sslmode=sslmode,
-        database_schema=schema,
+        database_url=postgres.database_url,
+        database_sslmode=postgres.database_sslmode,
+        database_schema=postgres.database_schema,
         s3_endpoint_url=(endpoint or "").rstrip("/"),
         s3_bucket=bucket or "",
         s3_region=region or "",

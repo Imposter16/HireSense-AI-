@@ -21,6 +21,8 @@ dependencies = [
 [project.scripts]
 hiresense = "hiresense.cli:main"
 resume-parser = "hiresense.cli:main"
+hiresense-db-bootstrap = "hiresense.bootstrap:main"
+hiresense-db-validate = "hiresense.bootstrap:validate_main"
 
 [dependency-groups]
 dev = ["pytest>=8.0.0"]

@@ -12,7 +12,7 @@ PDF_BYTES = make_text_pdf("Jane Doe Java SQL professional experience resume text
 
 
 def make_store(tmp_path: Path) -> HireSenseStore:
-    return HireSenseStore(tmp_path / "data")
+    return HireSenseStore(tmp_path / "data", workspace_id="a" * 64)
 
 
 def add_candidate(

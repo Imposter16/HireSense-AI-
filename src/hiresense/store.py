@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 
@@ -71,6 +70,13 @@ class HireSenseStore:
                 "Managed mode requires PostgreSQL and private S3-compatible "
                 "storage; local backends are not allowed."
             )
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise ValueError(
+                "A workspace identity is required. Pass an explicit "
+                "workspace_id, or use HireSenseStore.for_identity() to bind "
+                "the store to an authenticated Google identity."
+            )
+        workspace_id = workspace_id.strip()
         if database is None:
             if mode not in {"sqlite-test", "sqlite-dev"}:
                 raise StorageConfigurationError(
@@ -87,34 +93,36 @@ class HireSenseStore:
                     "HIRESENSE_DATA_DIR isolated data directory."
                 )
             self.data_dir = Path(local_root).expanduser().resolve()
-            workspace_id = workspace_id or hashlib.sha256(
-                str(self.data_dir).encode("utf-8")
-            ).hexdigest()
             database = Database(
                 self.data_dir / "hiresense.db",
                 workspace_id=workspace_id,
             )
-            storage = ResumeStorage(self.data_dir)
+            storage = ResumeStorage(
+                self.data_dir, workspace_id=workspace_id
+            )
         else:
             self.data_dir = (
                 Path(data_dir).expanduser().resolve()
                 if data_dir is not None
                 else None
             )
-            database_workspace = database.workspace_id
-            if workspace_id is not None and workspace_id != database_workspace:
+            database_workspace = getattr(database, "workspace_id", None)
+            if (
+                not isinstance(database_workspace, str)
+                or database_workspace != workspace_id
+            ):
                 raise StorageConfigurationError(
                     "The database does not belong to the requested workspace."
                 )
-            workspace_id = database_workspace
-            storage_workspace = getattr(storage, "workspace_id", workspace_id)
-            if storage_workspace != workspace_id:
+            storage_workspace = getattr(storage, "workspace_id", None)
+            if (
+                not isinstance(storage_workspace, str)
+                or storage_workspace != workspace_id
+            ):
                 raise StorageConfigurationError(
                     "The private file store does not belong to the requested "
                     "workspace."
                 )
-        if workspace_id is None:
-            raise StorageConfigurationError("A workspace identity is required.")
         self.workspace_id = workspace_id
         self.database = database
         self.storage = storage
