@@ -117,13 +117,38 @@ def test_managed_default_is_authenticated_read_only_synthetic_demo(
     app.run()
 
     assert list(app.exception) == []
-    assert any("Read-only synthetic demo" in item.value for item in app.title)
-    visible_copy = "\n".join(item.value for item in app.markdown)
-    assert "Casey Example" in visible_copy
-    assert "casey@example.invalid" in visible_copy
-    assert len(app.file_uploader) == 0
-    assert not any(button.label == "Create job" for button in app.button)
-    assert [button.label for button in app.button] == ["Sign out"]
+    navigation = [
+        "▦  Dashboard",
+        "◈  Screening",
+        "◉  Candidates",
+        "▤  Job Management",
+        "◇  Privacy & data",
+    ]
+
+    def assert_read_only_demo(page_title: str, expected_content: str) -> None:
+        assert list(app.exception) == []
+        assert any(item.value == page_title for item in app.title)
+        visible_copy = "\n".join(
+            [item.value for item in app.markdown]
+            + [item.value for item in app.info]
+        )
+        assert expected_content in visible_copy
+        assert "synthetic demo" in visible_copy.lower()
+        assert "groq" not in visible_copy.lower()
+        assert "object storage" not in visible_copy.lower()
+        assert len(app.file_uploader) == 0
+        assert len(app.get("download_button")) == 0
+        assert [button.label for button in app.button] == navigation + ["Sign out"]
+
+    assert_read_only_demo("Dashboard", "Casey Example")
+    for nav_label, page_title, expected_content in (
+        (navigation[1], "Screening", "Taylor Sample"),
+        (navigation[2], "Candidates", "casey@example.invalid"),
+        (navigation[3], "Job Management", "Sample Platform Engineer"),
+        (navigation[4], "Privacy & data", "fictional records"),
+    ):
+        find_button(app, nav_label).click().run()
+        assert_read_only_demo(page_title, expected_content)
 
 
 def test_empty_dashboard_renders(workspace) -> None:
@@ -133,6 +158,20 @@ def test_empty_dashboard_renders(workspace) -> None:
     assert any("Your workspace is ready" in item.value for item in app.markdown)
     assert any(button.label == "Create job" for button in app.button)
     assert HireSenseStore(data_dir).jobs.count() == 0
+
+
+def test_sqlite_dev_mode_keeps_full_workspace_navigation(
+    workspace, monkeypatch
+) -> None:
+    app, _ = workspace
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-dev")
+
+    app.run()
+
+    assert list(app.exception) == []
+    assert any("Your workspace is ready" in item.value for item in app.markdown)
+    assert any(button.label == "Create job" for button in app.button)
+    assert any(button.label == "◈  Screening" for button in app.button)
 
 
 def test_screening_page_requires_a_job(workspace) -> None:

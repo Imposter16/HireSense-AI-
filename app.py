@@ -80,13 +80,14 @@ def _ensure_state() -> None:
             st.session_state[key] = value
 
 
-def _sidebar() -> None:
+def _sidebar(*, read_only_demo: bool = False) -> None:
     with st.sidebar:
+        brand_subtitle = "Read-only synthetic demo" if read_only_demo else "HR workspace"
         st.markdown(
             '<div class="hs-brand">'
             '<div class="hs-logo">H</div>'
             '<div><div class="hs-brand-name">HireSense AI</div>'
-            '<div class="hs-brand-sub">HR workspace</div></div>'
+            f'<div class="hs-brand-sub">{brand_subtitle}</div></div>'
             "</div>",
             unsafe_allow_html=True,
         )
@@ -114,35 +115,37 @@ def _sidebar() -> None:
                     st.session_state.page = page
                     st.rerun()
 
+        if read_only_demo:
+            sidebar_title = "Synthetic preview"
+            sidebar_copy = (
+                "Fictional sample records only. No database, file storage, "
+                "uploads or AI provider is connected."
+            )
+            footer = "Read-only synthetic demo"
+        else:
+            sidebar_title = "Private workspace"
+            sidebar_copy = (
+                "Workspace data is isolated by your authenticated Google "
+                "identity. Resume files use private object storage; text is "
+                "sent to Groq only after screening confirmation."
+            )
+            footer = "Private per-user workspace"
         st.markdown(
             '<div class="hs-sidebar-card">'
-            '<div class="hs-sidebar-card-title">Private workspace</div>'
-            '<div class="hs-sidebar-card-body">Workspace data is isolated by '
-            "your authenticated Google identity. Resume files use private "
-            "object storage; text is sent to Groq only after screening "
-            "confirmation.</div>"
+            f'<div class="hs-sidebar-card-title">{sidebar_title}</div>'
+            f'<div class="hs-sidebar-card-body">{sidebar_copy}</div>'
             "</div>",
             unsafe_allow_html=True,
         )
         st.markdown(
             '<div class="hs-sidebar-foot">HireSense AI · v0.1<br>'
-            "Private per-user workspace</div>",
+            f"{footer}</div>",
             unsafe_allow_html=True,
         )
         if st.button("Sign out", key="sign_out", use_container_width=True):
             st.session_state.clear()
             st.logout()
             st.stop()
-
-
-def _render_demo() -> None:
-    with st.sidebar:
-        st.caption("Google-authenticated · synthetic data only")
-        if st.button("Sign out", key="demo_sign_out"):
-            st.session_state.clear()
-            st.logout()
-            st.stop()
-    render_demo()
 
 
 def main() -> None:
@@ -162,12 +165,12 @@ def main() -> None:
         st.session_state.clear()
         st.session_state["_hiresense_identity_key"] = identity.identity_key
         st.session_state["_hiresense_access_mode"] = access_mode
-    if managed_demo:
-        _render_demo()
-        return
 
     _ensure_state()
-    _sidebar()
+    _sidebar(read_only_demo=managed_demo)
+    if managed_demo:
+        render_demo(st.session_state.page)
+        return
 
     try:
         store = HireSenseStore.for_identity(identity)
