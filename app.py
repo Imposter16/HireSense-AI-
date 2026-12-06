@@ -14,19 +14,25 @@ import sys
 from pathlib import Path
 
 try:
+    from hiresense import auth, config
+    from hiresense.config import StorageConfigurationError
     from hiresense.store import HireSenseStore
     from hiresense.ui import components, theme
     from hiresense.ui.candidates_page import render as render_candidates
     from hiresense.ui.dashboard_page import render as render_dashboard
+    from hiresense.ui.demo_page import render as render_demo
     from hiresense.ui.jobs_page import render as render_jobs
     from hiresense.ui.privacy_page import render as render_privacy
     from hiresense.ui.screening_page import render as render_screening
 except ModuleNotFoundError:  # running from a checkout without an install
     sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+    from hiresense import auth, config
+    from hiresense.config import StorageConfigurationError
     from hiresense.store import HireSenseStore
     from hiresense.ui import components, theme
     from hiresense.ui.candidates_page import render as render_candidates
     from hiresense.ui.dashboard_page import render as render_dashboard
+    from hiresense.ui.demo_page import render as render_demo
     from hiresense.ui.jobs_page import render as render_jobs
     from hiresense.ui.privacy_page import render as render_privacy
     from hiresense.ui.screening_page import render as render_screening
@@ -49,6 +55,23 @@ DEFAULT_STATE = {
     "form_nonce": 0,
     "flash": None,
 }
+
+
+def _render_login() -> None:
+    st.title("HireSense AI")
+    st.warning(
+        "Sign in with a Google account (Gmail or Google Workspace) to access "
+        "your private HR workspace."
+    )
+    if auth.oidc_configuration_ready():
+        if st.button("Continue with Google", type="primary"):
+            st.login()
+            st.stop()
+    else:
+        st.error(
+            "Google sign-in is not configured. Configure Streamlit's standard "
+            "OIDC [auth] settings in deployment secrets."
+        )
 
 
 def _ensure_state() -> None:
@@ -93,31 +116,69 @@ def _sidebar() -> None:
 
         st.markdown(
             '<div class="hs-sidebar-card">'
-            '<div class="hs-sidebar-card-title">Local workspace</div>'
-            '<div class="hs-sidebar-card-body">Jobs, candidates and screening '
-            "results stay in a local SQLite database. Resume text is sent to "
-            "Groq only when screening runs.</div>"
+            '<div class="hs-sidebar-card-title">Private workspace</div>'
+            '<div class="hs-sidebar-card-body">Workspace data is isolated by '
+            "your authenticated Google identity. Resume files use private "
+            "object storage; text is sent to Groq only after screening "
+            "confirmation.</div>"
             "</div>",
             unsafe_allow_html=True,
         )
         st.markdown(
             '<div class="hs-sidebar-foot">HireSense AI · v0.1<br>'
-            "Single-user MVP</div>",
+            "Private per-user workspace</div>",
             unsafe_allow_html=True,
         )
+        if st.button("Sign out", key="sign_out", use_container_width=True):
+            st.session_state.clear()
+            st.logout()
+            st.stop()
+
+
+def _render_demo() -> None:
+    with st.sidebar:
+        st.caption("Google-authenticated · synthetic data only")
+        if st.button("Sign out", key="demo_sign_out"):
+            st.session_state.clear()
+            st.logout()
+            st.stop()
+    render_demo()
 
 
 def main() -> None:
     theme.inject()
+    identity = auth.current_identity()
+    if identity is None:
+        _render_login()
+        st.stop()
+
+    auth.bind_session_identity(st.session_state, identity.identity_key)
+    managed_demo = (
+        config.storage_mode() == "managed"
+        and not config.managed_hr_workflows_enabled()
+    )
+    access_mode = "managed-synthetic-demo" if managed_demo else "hr-workspace"
+    if st.session_state.get("_hiresense_access_mode") != access_mode:
+        st.session_state.clear()
+        st.session_state["_hiresense_identity_key"] = identity.identity_key
+        st.session_state["_hiresense_access_mode"] = access_mode
+    if managed_demo:
+        _render_demo()
+        return
+
     _ensure_state()
     _sidebar()
 
     try:
-        store = HireSenseStore()
+        store = HireSenseStore.for_identity(identity)
+    except StorageConfigurationError as exc:
+        st.error(str(exc))
+        st.stop()
     except Exception:  # noqa: BLE001 - show a usable error instead of a trace
         st.error(
-            "HireSense could not open the local workspace. Check that the "
-            "data folder is writable, then reload the page."
+            "HireSense could not safely open the configured private "
+            "workspace. Verify managed PostgreSQL and S3-compatible storage "
+            "configuration and permissions, then reload."
         )
         st.stop()
 

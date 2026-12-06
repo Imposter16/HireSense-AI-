@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from hiresense import auth, config
 from hiresense.schemas.candidate import ScreeningResult
 from hiresense.schemas.job import JDKeywords
 from hiresense.schemas.records import ReviewStatus
@@ -44,9 +45,85 @@ def set_area(app: AppTest, label: str, value: str) -> None:
 def workspace(tmp_path: Path, monkeypatch):
     data_dir = tmp_path / "data"
     monkeypatch.setenv("HIRESENSE_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(config, "_streamlit_secret", lambda name: None)
+    identity = auth.WorkspaceIdentity(
+        issuer=auth.GOOGLE_CANONICAL_ISSUER,
+        subject="synthetic-test-user",
+        identity_key="a" * 64,
+    )
+    monkeypatch.setattr(auth, "current_identity", lambda: identity)
+    monkeypatch.setattr(
+        HireSenseStore,
+        "for_identity",
+        classmethod(lambda cls, identity, *, data_root=None: cls(data_dir)),
+    )
     app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
     app.run()
     return app, data_dir
+
+
+def test_unauthenticated_app_only_renders_sign_in(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(config, "_streamlit_secret", lambda name: None)
+    monkeypatch.setattr(auth, "current_identity", lambda: None)
+    monkeypatch.setattr(auth, "oidc_configuration_ready", lambda: True)
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+
+    app.run()
+
+    assert list(app.exception) == []
+    assert any(button.label == "Continue with Google" for button in app.button)
+    assert not any(button.label == "Create job" for button in app.button)
+    assert len(app.file_uploader) == 0
+
+
+def test_managed_default_is_authenticated_read_only_synthetic_demo(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "managed")
+    monkeypatch.delenv("HIRESENSE_MANAGED_HR_ENABLED", raising=False)
+    identity = auth.WorkspaceIdentity(
+        issuer=auth.GOOGLE_CANONICAL_ISSUER,
+        subject="synthetic-demo-user",
+        identity_key="b" * 64,
+    )
+    monkeypatch.setattr(auth, "current_identity", lambda: identity)
+    monkeypatch.setattr(
+        HireSenseStore,
+        "for_identity",
+        classmethod(
+            lambda cls, identity, *, data_root=None: pytest.fail(
+                "read-only demo must not open persistence"
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        config,
+        "managed_storage_config",
+        lambda: pytest.fail("read-only demo must not initialize storage"),
+    )
+    import hiresense.services.screening_workspace as screening_workspace
+
+    monkeypatch.setattr(
+        screening_workspace,
+        "build_provider",
+        lambda *args, **kwargs: pytest.fail(
+            "read-only demo must not create an AI provider"
+        ),
+    )
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+
+    app.run()
+
+    assert list(app.exception) == []
+    assert any("Read-only synthetic demo" in item.value for item in app.title)
+    visible_copy = "\n".join(item.value for item in app.markdown)
+    assert "Casey Example" in visible_copy
+    assert "casey@example.invalid" in visible_copy
+    assert len(app.file_uploader) == 0
+    assert not any(button.label == "Create job" for button in app.button)
+    assert [button.label for button in app.button] == ["Sign out"]
 
 
 def test_empty_dashboard_renders(workspace) -> None:
@@ -509,7 +586,7 @@ def test_privacy_page_renders_and_clears_all_data(workspace) -> None:
     confirm.set_value(True).run()
     assert list(app.exception) == []
 
-    find_button(app, "Delete all local data").click().run()
+    find_button(app, "Delete all workspace data").click().run()
 
     assert list(app.exception) == []
     cleared = HireSenseStore(data_dir)
@@ -517,7 +594,7 @@ def test_privacy_page_renders_and_clears_all_data(workspace) -> None:
     assert cleared.jobs.count() == 0
     assert cleared.screenings.count() == 0
     assert list((data_dir / "uploads").iterdir()) == []
-    assert any("Deleted all local data" in item.value for item in app.success)
+    assert any("Deleted workspace data" in item.value for item in app.success)
 
 
 def test_candidate_delete_from_profile(workspace) -> None:

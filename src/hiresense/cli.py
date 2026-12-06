@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import argparse
 
-from hiresense.config import JD_FILE, RESULTS_CSV, RESUME_DIR, TOP_N, Settings, get_settings
+from hiresense.config import (
+    JD_FILE,
+    RESUME_DIR,
+    TOP_N,
+    Settings,
+    get_settings,
+    storage_mode,
+)
 from hiresense.errors import HireSenseError, LLMConfigError
-from hiresense.services.export_service import export_results_csv
 from hiresense.services.llm_service import (
     build_provider,
     format_stats,
@@ -55,10 +61,17 @@ def _print_failures(outcome: BatchOutcome) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Screen every PDF in ``resumes/`` against ``jd.txt`` and write a CSV."""
+    """Screen every PDF in ``resumes/`` against ``jd.txt`` in local mode."""
     args = build_parser().parse_args(argv)
 
     try:
+        if storage_mode() == "managed":
+            print(
+                "The unauthenticated local CLI is disabled in managed mode. "
+                "Use the Google-authenticated Streamlit workspace."
+            )
+            return 1
+
         settings: Settings = get_settings()
 
         if args.test_connection:
@@ -119,17 +132,13 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         outcome.results.sort(key=lambda result: result.final_score, reverse=True)
-        export_results_csv(outcome.results, RESULTS_CSV)
 
         if outcome.failures:
             print("\n=== RESUMES THAT COULD NOT BE SCREENED ===")
             _print_failures(outcome)
 
         if not outcome.results:
-            print(
-                "\nNo candidate could be processed. Wrote an empty "
-                f"{RESULTS_CSV.name}."
-            )
+            print("\nNo candidate could be processed.")
             print(format_stats(provider.stats))
             return 1
 
@@ -142,11 +151,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"    Why: {result.reason}")
         print(
-            "Contact details were not printed. They are available in the "
-            "local CSV export if you choose to keep it."
+            "The unauthenticated CLI does not export candidate data. Use the "
+            "Google-authenticated workspace for tenant-scoped CSV exports."
         )
-
-        print(f"\nFull ranking saved to {RESULTS_CSV.name}")
         print(format_stats(provider.stats))
         return 0 if not outcome.failures else 3
 

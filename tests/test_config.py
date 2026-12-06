@@ -121,3 +121,130 @@ def test_explicit_key_is_not_written_to_the_environment(clean_env) -> None:
     import os
 
     assert os.environ["GROQ_API_KEY"] == "env-key"
+
+
+def _stub_streamlit_secrets(monkeypatch) -> None:
+    import sys
+    import types
+
+    module = types.ModuleType("streamlit")
+    module.secrets = {}
+    monkeypatch.setitem(sys.modules, "streamlit", module)
+
+
+def _clear_storage_environment(monkeypatch) -> None:
+    for name in (
+        "HIRESENSE_DATABASE_URL",
+        "HIRESENSE_DATABASE_SSLMODE",
+        "HIRESENSE_DATABASE_SCHEMA",
+        "HIRESENSE_S3_ENDPOINT_URL",
+        "HIRESENSE_S3_BUCKET",
+        "HIRESENSE_S3_REGION",
+        "HIRESENSE_S3_ACCESS_KEY_ID",
+        "HIRESENSE_S3_SECRET_ACCESS_KEY",
+        "HIRESENSE_S3_SESSION_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_managed_storage_requires_every_backend_setting(
+    monkeypatch,
+) -> None:
+    _stub_streamlit_secrets(monkeypatch)
+    _clear_storage_environment(monkeypatch)
+
+    with pytest.raises(config.StorageConfigurationError) as excinfo:
+        config.managed_storage_config()
+
+    assert "HIRESENSE_DATABASE_URL" in str(excinfo.value)
+    assert "HIRESENSE_S3_ENDPOINT_URL" in str(excinfo.value)
+
+
+def test_managed_storage_requires_tls_and_https_endpoint(
+    monkeypatch,
+) -> None:
+    _stub_streamlit_secrets(monkeypatch)
+    _clear_storage_environment(monkeypatch)
+    monkeypatch.setenv(
+        "HIRESENSE_DATABASE_URL",
+        "postgresql://test:test@db.invalid/hiresense?sslmode=disable",
+    )
+    monkeypatch.setenv("HIRESENSE_S3_ENDPOINT_URL", "http://objects.invalid")
+    monkeypatch.setenv("HIRESENSE_S3_BUCKET", "synthetic-bucket")
+    monkeypatch.setenv("HIRESENSE_S3_REGION", "synthetic-region")
+    monkeypatch.setenv("HIRESENSE_S3_ACCESS_KEY_ID", "synthetic-access")
+    monkeypatch.setenv("HIRESENSE_S3_SECRET_ACCESS_KEY", "synthetic-secret")
+
+    with pytest.raises(config.StorageConfigurationError, match="TLS is required"):
+        config.managed_storage_config()
+
+    monkeypatch.setenv(
+        "HIRESENSE_DATABASE_URL", "postgresql://test:test@db.invalid/hiresense"
+    )
+    with pytest.raises(config.StorageConfigurationError, match="HTTPS endpoint"):
+        config.managed_storage_config()
+
+
+def test_managed_storage_repr_redacts_connection_and_object_credentials(
+    monkeypatch,
+) -> None:
+    _stub_streamlit_secrets(monkeypatch)
+    _clear_storage_environment(monkeypatch)
+    monkeypatch.setenv(
+        "HIRESENSE_DATABASE_URL",
+        "postgresql://synthetic-user:synthetic-db-secret@db.invalid/hiresense",
+    )
+    monkeypatch.setenv("HIRESENSE_S3_ENDPOINT_URL", "https://objects.invalid")
+    monkeypatch.setenv("HIRESENSE_S3_BUCKET", "synthetic-bucket")
+    monkeypatch.setenv("HIRESENSE_S3_REGION", "synthetic-region")
+    monkeypatch.setenv("HIRESENSE_S3_ACCESS_KEY_ID", "synthetic-access")
+    monkeypatch.setenv("HIRESENSE_S3_SECRET_ACCESS_KEY", "synthetic-s3-secret")
+
+    settings = config.managed_storage_config()
+
+    assert "synthetic-db-secret" not in repr(settings)
+    assert "synthetic-s3-secret" not in repr(settings)
+
+
+def test_managed_storage_reads_streamlit_storage_section(
+    monkeypatch,
+) -> None:
+    import sys
+    import types
+
+    _clear_storage_environment(monkeypatch)
+    module = types.ModuleType("streamlit")
+    module.secrets = {
+        "storage": {
+            "database_url": "postgresql://test:test@db.invalid/hiresense",
+            "s3_endpoint_url": "https://objects.invalid",
+            "s3_bucket": "synthetic-bucket",
+            "s3_region": "synthetic-region",
+            "s3_access_key_id": "synthetic-access",
+            "s3_secret_access_key": "synthetic-secret",
+        }
+    }
+    monkeypatch.setitem(sys.modules, "streamlit", module)
+
+    settings = config.managed_storage_config()
+
+    assert settings.database_sslmode == "verify-full"
+    assert settings.database_schema == "hiresense"
+    assert settings.s3_bucket == "synthetic-bucket"
+
+
+def test_managed_hr_enablement_requires_explicit_true(monkeypatch) -> None:
+    import sys
+    import types
+
+    module = types.ModuleType("streamlit")
+    module.secrets = {"storage": {"managed_hr_enabled": True}}
+    monkeypatch.setitem(sys.modules, "streamlit", module)
+    monkeypatch.delenv("HIRESENSE_MANAGED_HR_ENABLED", raising=False)
+
+    assert config.managed_hr_workflows_enabled()
+
+    monkeypatch.setenv("HIRESENSE_MANAGED_HR_ENABLED", "false")
+    assert not config.managed_hr_workflows_enabled()
+    monkeypatch.setenv("HIRESENSE_MANAGED_HR_ENABLED", "yes")
+    assert not config.managed_hr_workflows_enabled()

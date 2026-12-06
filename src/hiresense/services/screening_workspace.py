@@ -31,7 +31,7 @@ from hiresense.services.pdf_service import (
     PdfLimitError,
     read_pdf_bytes,
 )
-from hiresense.services.screening_service import screen_resume
+from hiresense.services.screening_service import screen_resume_bytes
 from hiresense.store import HireSenseStore
 
 
@@ -148,6 +148,9 @@ class ScreeningWorkspace:
         selection over the configured batch limit raises, because no file can
         be processed in that case.
         """
+        if job_id is not None and self._store.jobs.get(job_id) is None:
+            raise PermissionError("The job is not in this workspace.")
+
         selected = list(uploads)
         limit = self._settings.max_batch_size
         if len(selected) > limit:
@@ -373,7 +376,11 @@ class ScreeningWorkspace:
         A failure in one file never stops the rest of the batch. Successful
         results are persisted immediately through the store.
         """
-        jd = self.job_keywords(job)
+        owned_job = self._store.jobs.get(getattr(job, "id", None))
+        if owned_job is None:
+            raise PermissionError("The job is not in this workspace.")
+
+        jd = self.job_keywords(owned_job)
         llm = provider or build_provider(api_key, settings=self._settings)
         pending = [item for item in files if item.is_pending]
 
@@ -385,21 +392,21 @@ class ScreeningWorkspace:
                 on_update(files)
 
             try:
-                stored = self._store.storage.store_bytes(
-                    item.data, filename=item.filename
-                )
-                path = self._store.storage.path_for(stored)
-                result = screen_resume(
+                result = screen_resume_bytes(
                     jd,
-                    path,
+                    item.data,
+                    item.filename,
                     provider=llm,
                     settings=self._settings,
                 )
+                stored = self._store.storage.store_bytes(
+                    item.data, filename=item.filename
+                )
                 intake, screening = self._store.record_screening(
-                    job_id=job.id,
-                    pdf_path=path,
+                    job_id=owned_job.id,
                     original_filename=item.filename,
                     result=result,
+                    stored_resume=stored,
                 )
                 item.candidate_id = intake.candidate.id
                 item.screening_id = screening.id

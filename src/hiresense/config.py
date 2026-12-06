@@ -1,8 +1,9 @@
 """Configuration, limits and BYOK credential resolution.
 
-Every value can be overridden with an environment variable (or a local
-``.env`` file). Defaults are deliberately conservative so a first run on a
-free Groq tier does not burn quota. No secret is read at import time.
+Runtime limits can be overridden through environment variables. A local
+``.env`` file is loaded only in explicit SQLite development mode; managed
+credentials come from protected environment variables or Streamlit secrets.
+No secret is read at import time.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from dotenv import load_dotenv
 
@@ -52,12 +54,170 @@ class Settings:
     request_timeout_seconds: float = 60.0
 
 
+@dataclass(frozen=True, slots=True)
+class ManagedStorageConfig:
+    """Provider-neutral PostgreSQL and private S3-compatible settings."""
+
+    database_url: str
+    database_sslmode: str
+    database_schema: str
+    s3_endpoint_url: str
+    s3_bucket: str
+    s3_region: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    s3_session_token: str | None = None
+
+    def __repr__(self) -> str:
+        return "ManagedStorageConfig(<secrets redacted>)"
+
+
+class StorageConfigurationError(RuntimeError):
+    """Raised when a safe storage backend is not configured."""
+
+
+def storage_mode() -> str:
+    """Return the explicit storage mode; managed storage is the safe default."""
+    return os.getenv("HIRESENSE_STORAGE_MODE", "managed").strip().lower()
+
+
+def managed_hr_workflows_enabled() -> bool:
+    """Require an explicit server-side opt-in before opening managed HR data."""
+    setting = os.getenv("HIRESENSE_MANAGED_HR_ENABLED")
+    if setting is not None:
+        return setting.strip().lower() == "true"
+    try:
+        import streamlit as st
+
+        section = st.secrets.get("storage")
+        setting = section.get("managed_hr_enabled") if section is not None else None
+    except Exception:  # noqa: BLE001 - missing settings keep managed HR disabled
+        return False
+    return setting is True or (
+        isinstance(setting, str) and setting.strip().lower() == "true"
+    )
+
+
+def _storage_value(env_name: str, secret_name: str) -> str | None:
+    value = os.getenv(env_name, "").strip()
+    if value:
+        return value
+    try:
+        import streamlit as st
+
+        section = st.secrets.get("storage")
+        value = section.get(secret_name) if section is not None else None
+    except Exception:  # noqa: BLE001 - missing secrets fail closed
+        return None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def managed_storage_config() -> ManagedStorageConfig:
+    """Load managed backend settings without reading ``.env`` or logging them."""
+    database_url = _storage_value("HIRESENSE_DATABASE_URL", "database_url")
+    sslmode = (
+        _storage_value("HIRESENSE_DATABASE_SSLMODE", "database_sslmode")
+        or "verify-full"
+    ).lower()
+    schema = (
+        _storage_value("HIRESENSE_DATABASE_SCHEMA", "database_schema")
+        or "hiresense"
+    )
+    endpoint = _storage_value("HIRESENSE_S3_ENDPOINT_URL", "s3_endpoint_url")
+    bucket = _storage_value("HIRESENSE_S3_BUCKET", "s3_bucket")
+    region = _storage_value("HIRESENSE_S3_REGION", "s3_region")
+    access_key = _storage_value(
+        "HIRESENSE_S3_ACCESS_KEY_ID", "s3_access_key_id"
+    )
+    secret_key = _storage_value(
+        "HIRESENSE_S3_SECRET_ACCESS_KEY", "s3_secret_access_key"
+    )
+    session_token = _storage_value(
+        "HIRESENSE_S3_SESSION_TOKEN", "s3_session_token"
+    )
+
+    missing = [
+        key
+        for key, value in (
+            ("HIRESENSE_DATABASE_URL", database_url),
+            ("HIRESENSE_S3_ENDPOINT_URL", endpoint),
+            ("HIRESENSE_S3_BUCKET", bucket),
+            ("HIRESENSE_S3_REGION", region),
+            ("HIRESENSE_S3_ACCESS_KEY_ID", access_key),
+            ("HIRESENSE_S3_SECRET_ACCESS_KEY", secret_key),
+        )
+        if not value
+    ]
+    if missing:
+        raise StorageConfigurationError(
+            "Managed storage is not configured. Set: " + ", ".join(missing)
+        )
+
+    try:
+        parsed_database = urlsplit(database_url or "")
+        query_sslmode = parse_qs(parsed_database.query).get("sslmode", [])
+        if query_sslmode:
+            sslmode = query_sslmode[-1].lower()
+        parsed_endpoint = urlsplit(endpoint or "")
+    except ValueError as exc:
+        raise StorageConfigurationError(
+            "Managed storage URLs are invalid."
+        ) from exc
+
+    if parsed_database.scheme not in {"postgres", "postgresql"}:
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_URL must use PostgreSQL."
+        )
+    if not parsed_database.hostname:
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_URL must include a PostgreSQL host."
+        )
+    if sslmode not in {"require", "verify-ca", "verify-full"}:
+        raise StorageConfigurationError(
+            "PostgreSQL TLS is required; use sslmode=require or stronger."
+        )
+    if (
+        parsed_endpoint.scheme != "https"
+        or not parsed_endpoint.hostname
+        or parsed_endpoint.username is not None
+        or parsed_endpoint.password is not None
+        or parsed_endpoint.query
+        or parsed_endpoint.fragment
+    ):
+        raise StorageConfigurationError(
+            "HIRESENSE_S3_ENDPOINT_URL must be an HTTPS endpoint URL."
+        )
+    if (
+        not schema
+        or not schema[0].isalpha()
+        or not schema.replace("_", "").isalnum()
+        or len(schema) > 63
+    ):
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_SCHEMA must be a simple PostgreSQL identifier."
+        )
+
+    return ManagedStorageConfig(
+        database_url=database_url or "",
+        database_sslmode=sslmode,
+        database_schema=schema,
+        s3_endpoint_url=(endpoint or "").rstrip("/"),
+        s3_bucket=bucket or "",
+        s3_region=region or "",
+        s3_access_key_id=access_key or "",
+        s3_secret_access_key=secret_key or "",
+        s3_session_token=session_token,
+    )
+
+
 def load_environment() -> None:
-    """Load ``.env`` from the repository root, then fall back to the CWD.
+    """Load local ``.env`` values only in explicit SQLite development mode.
 
     ``load_dotenv`` never overrides variables that are already set, so a key
     exported by the shell or supplied by the user always wins.
     """
+    if storage_mode() != "sqlite-dev":
+        return
     load_dotenv(ENV_FILE)
     load_dotenv()
 
@@ -156,7 +316,7 @@ def _env_float(
 
 
 def get_settings() -> Settings:
-    """Build :class:`Settings` from the environment and local ``.env``."""
+    """Build settings; local ``.env`` loading is limited to sqlite-dev."""
     load_environment()
     return Settings(
         model=model_name(),

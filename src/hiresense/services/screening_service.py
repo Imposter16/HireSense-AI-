@@ -30,6 +30,7 @@ from hiresense.services.pdf_service import (
     EmptyPdfError,
     PdfError,
     read_pdf,
+    read_pdf_bytes,
 )
 from hiresense.services.scoring_service import (
     KeywordScore,
@@ -234,6 +235,38 @@ def screen_resume(
     )
     keyword = keyword_score(jd, text)
     return build_result(pdf_path, info, text, jd, keyword)
+
+
+def screen_resume_bytes(
+    jd: JDKeywords,
+    pdf_bytes: bytes,
+    filename: str,
+    *,
+    provider: LLMProvider | None = None,
+    api_key: str | None = None,
+    settings: Settings | None = None,
+) -> ScreeningResult:
+    """Screen uploaded bytes in memory without a local or public PDF path."""
+    active = settings or get_settings()
+    text = read_pdf_bytes(
+        pdf_bytes,
+        filename=filename,
+        max_bytes=active.max_pdf_bytes,
+        max_pages=active.max_pdf_pages,
+    )
+    if len(text) < MIN_RESUME_CHARS:
+        raise EmptyPdfError(
+            f"Not enough readable text (scanned PDF?): {Path(filename).name}"
+        )
+    info = analyse_resume(
+        jd,
+        text,
+        provider=provider,
+        api_key=api_key,
+        settings=active,
+    )
+    keyword = keyword_score(jd, text)
+    return build_result(Path(filename), info, text, jd, keyword)
 
 
 def _failure(path: Path, exc: BaseException) -> ScreeningFailure:

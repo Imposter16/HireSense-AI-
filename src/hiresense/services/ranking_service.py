@@ -166,7 +166,6 @@ class RankingService:
             return None
 
         ranking = self._ranking(job, candidate, screening, resume_file)
-        pdf_path = self.pdf_path(resume_file)
         return CandidateProfile(
             candidate=candidate,
             screening=screening,
@@ -183,16 +182,44 @@ class RankingService:
                 else HistoryState.NOT_CAPTURED
             ),
             name_is_fallback=self._name_is_fallback(candidate, resume_file),
-            pdf_available=pdf_path is not None,
+            pdf_available=self.pdf_available(resume_file),
         )
 
     def pdf_path(self, resume_file: ResumeFileRecord) -> Path | None:
-        """Resolve a stored PDF safely, or return ``None`` if it is missing."""
+        """Return a local path when storage is local; cloud storage has none."""
+        owned_file = self._owned_resume_file(resume_file)
+        if owned_file is None:
+            return None
         try:
-            path = self._storage.resolve(resume_file.stored_path)
+            path = self._storage.resolve(owned_file.stored_path)
         except StorageError:
             return None
         return path if path.is_file() else None
+
+    def pdf_available(self, resume_file: ResumeFileRecord) -> bool:
+        """Check availability within this workspace's private storage."""
+        owned_file = self._owned_resume_file(resume_file)
+        if owned_file is None:
+            return False
+        try:
+            return self._storage.exists(owned_file.stored_path)
+        except StorageError:
+            return False
+
+    def read_resume_bytes(self, resume_file: ResumeFileRecord) -> bytes:
+        """Authorize and read one PDF from this workspace's storage."""
+        owned_file = self._owned_resume_file(resume_file)
+        if owned_file is None:
+            raise PermissionError("The resume file is not in this workspace.")
+        if not self.pdf_available(owned_file):
+            raise StorageError("The stored resume is unavailable.")
+        return self._storage.read_bytes(owned_file.stored_path)
+
+    def _owned_resume_file(
+        self, resume_file: ResumeFileRecord
+    ) -> ResumeFileRecord | None:
+        """Resolve a file record through this workspace's repository."""
+        return self._files.get(resume_file.id)
 
     # --------------------------------------------------------------- filters
     @staticmethod

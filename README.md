@@ -1,28 +1,29 @@
 # HireSense AI
 
-Local-first, single-user AI resume screening for HR professionals.
+Per-user AI resume screening for HR professionals, protected by Google OIDC.
 
 HireSense AI reads a job description, extracts its requirements, screens
 text-based PDF resumes, and ranks candidates using deterministic keyword
-matching plus an LLM fit assessment. Jobs, candidates, scores, notes and stored
-PDFs stay in a local SQLite workspace. Results can be exported as UTF-8 CSV.
+matching plus an LLM fit assessment. Managed deployments use tenant-scoped
+PostgreSQL and private S3-compatible storage. Results can be exported as UTF-8
+CSV.
 
 > **HireSense is an HR screening assistant, not an autonomous hiring decision
 > system.** Every shortlist, rejection and hold decision must be made by a
 > person.
 
-This project is a pre-release MVP. Read [Limitations](#limitations) before using
-it with real candidate data.
+This project is a pre-release MVP. Managed HR workflows are disabled by
+default; the authenticated managed experience is a read-only synthetic demo
+until an administrator explicitly enables the verified deployment. Read
+[Limitations](#limitations) and the [managed deployment and legacy data
+guide](docs/SECURITY_AND_DATA_MIGRATION.md).
 
 ## Demo and screenshots
 
-A complete demo needs no real candidate data. Use the fictional job description
-and three fictional resumes in [`samples/`](samples/README.md):
-
-1. Create the sample Backend Engineer job.
-2. Screen the three sample PDFs.
-3. Review the ranking, compare two candidates and open a profile.
-4. Export the current filtered list or the full job list.
+After Google sign-in, managed mode shows immutable, wholly fictional sample
+records by default. This preview does not open storage, accept uploads, export
+HR records, or call Groq. For the full workflow during local development, use
+the explicit SQLite launcher below and synthetic test data.
 
 Screenshots are **not committed yet**. The planned set and a safe capture
 workflow are in [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md). Once captured, they
@@ -54,7 +55,7 @@ will live in `docs/screenshots/` and be embedded here:
   using saved fields only.
 - **Candidate profiles:** extracted details, evidence-backed professional
   employment history, experience uncertainty, matched/missing skills, score
-  components, AI explanation, HR notes and a local PDF download.
+  components, AI explanation, HR notes and an authorized private PDF download.
 - **CSV reporting:** export the full job list or the current filtered list as
   UTF-8 CSV.
 - **Privacy controls:** explicit consent before any provider request, confirmed
@@ -67,9 +68,9 @@ will live in `docs/screenshots/` and be embedded here:
 
 ```text
 Streamlit pages (src/hiresense/ui/)
-  dashboard | jobs | screening | candidates | privacy
-                         |
-                         v
+  Google OIDC gate -> dashboard | jobs | screening | candidates | privacy
+                                |
+                                v
 Service layer (src/hiresense/services/)
   job_service        validation, archive/delete rules
   screening_workspace upload validation, duplicates, batch orchestration
@@ -81,8 +82,9 @@ Service layer (src/hiresense/services/)
   llm_service         provider interface, retries, usage counters
                          |
                          v
-HireSenseStore (store.py) -> repositories.py -> SQLite
-                            -> ResumeStorage  -> uploads/<sha256>.pdf
+HireSenseStore (identity-scoped)
+  -> repositories.py -> PostgreSQL with forced workspace RLS
+  -> S3ResumeStorage -> private <workspace>/uploads/<sha256>.pdf objects
 ```
 
 Design rules:
@@ -91,16 +93,19 @@ Design rules:
   repositories.
 - The LLM sits behind `LLMProvider`, so another provider can be added without
   changing scoring, the CLI or the UI.
-- SQLite access uses parameterized queries and short-lived connections.
-- Stored PDFs are content-addressed and resolved only inside the configured
-  data directory.
+- Every repository query includes a workspace predicate; PostgreSQL also
+  enforces workspace isolation with forced row-level security.
+- Resume objects use authenticated, workspace-prefixed object keys. No public
+  or presigned download URLs are generated.
+- SQLite is available only in explicitly selected local development/test
+  modes, never as a managed-mode fallback.
 - Review status and notes are separate from AI scores; changing them never
   rewrites a screening result.
 
 ### Screening data flow
 
-1. A job description becomes structured must-have/nice-to-have requirements and
-   is saved locally.
+1. A job description becomes structured must-have/nice-to-have requirements
+   and is saved to the authenticated workspace.
 2. Each PDF is validated locally (type, size, page limit, encryption, readable
    text). Identical PDFs already screened for the job are skipped.
 3. After explicit consent, extracted resume text is sent to Groq. The PDF file
@@ -109,9 +114,9 @@ Design rules:
    history with verbatim evidence and a 0-100 fit score.
 5. Python computes the keyword score and final score. Entries whose evidence is
    not found verbatim in the resume are dropped.
-6. The candidate, PDF metadata, score components and history are saved in
-   SQLite.
-7. Ranking, profiles, comparison and CSV export read only from SQLite.
+6. The candidate, private object key, score components and history are saved
+   to workspace-scoped managed storage.
+7. Ranking, profiles, comparison and CSV export read only from that workspace.
 
 ### Score components
 
@@ -130,7 +135,10 @@ Design rules:
 - **[uv](https://docs.astral.sh/uv/)** for dependency and environment management
 - **A Groq API key** (free tier available at
   <https://console.groq.com/keys>) for screening. Tests do not need a key.
-- Internet access when screening resumes. Everything else works locally.
+- A Google OIDC configuration and managed PostgreSQL plus private
+  S3-compatible storage for a hosted deployment.
+- Internet access when screening resumes. Tests use synthetic data and mocked
+  external services.
 - Text-based PDFs. Scanned/image-only PDFs are not supported because HireSense
   does not perform OCR.
 
@@ -146,26 +154,22 @@ cd Resume_parser
 ### Windows PowerShell
 
 ```powershell
-Copy-Item .env.example .env
-notepad .env                  # paste your own Groq key and save
 uv sync
-uv run hiresense --test-connection
+.\run-local.ps1
+```
+
+The launcher explicitly selects `sqlite-dev` and a dedicated data directory
+under `%LOCALAPPDATA%\HireSense\local-dev`; it requires no PostgreSQL or S3
+settings. Google sign-in is still required.
+
+```powershell
 uv run streamlit run app.py
 ```
 
-Prefer a session-only key instead of `.env`:
-
-```powershell
-$env:GROQ_API_KEY = "your_own_groq_api_key"
-uv sync
-uv run streamlit run app.py
-```
-
-Optional custom data location:
-
-```powershell
-$env:HIRESENSE_DATA_DIR = "D:\hiresense-data"
-```
+The direct command above uses the safe default (`managed`) and shows the
+synthetic demo unless the managed HR opt-in is configured. For hosted use,
+configure Google OIDC and managed storage in the protected secret manager as
+described in [SECURITY_AND_DATA_MIGRATION.md](docs/SECURITY_AND_DATA_MIGRATION.md).
 
 If PowerShell blocks virtual-environment activation, do not activate it; the
 `uv run ...` commands above work without activation. If `uv` is not installed,
@@ -174,25 +178,16 @@ follow the [uv installation guide](https://docs.astral.sh/uv/getting-started/ins
 ### macOS and Linux
 
 ```bash
-cp .env.example .env
-${EDITOR:-nano} .env          # paste your own Groq key and save
-uv sync
-uv run hiresense --test-connection
-uv run streamlit run app.py
-```
-
-Or use a shell-local key:
-
-```bash
-export GROQ_API_KEY="your_own_groq_api_key"
 uv sync
 uv run streamlit run app.py
 ```
 
-Optional custom data location:
+For local development only:
 
 ```bash
-export HIRESENSE_DATA_DIR="$HOME/.local/share/hiresense"
+export HIRESENSE_STORAGE_MODE="sqlite-dev"
+export HIRESENSE_DATA_DIR="$HOME/.local/share/hiresense-dev"
+uv run streamlit run app.py
 ```
 
 ### Bring your own Groq key (BYOK)
@@ -203,15 +198,14 @@ these ways, in priority order:
 1. **Session-only field (UI):** the password-masked field on the Screening
    screen keeps the key in memory for the current session and never writes it
    to disk.
-2. **`.env` file:** copy `.env.example` to `.env` and set
-   `GROQ_API_KEY=...`. `.env` is gitignored.
-3. **Environment variable:** `GROQ_API_KEY` in your shell or service manager.
-4. **Streamlit secrets:** `GROQ_API_KEY` in
+2. **Environment variable:** `GROQ_API_KEY` in your shell or service manager.
+3. **Streamlit secrets:** `GROQ_API_KEY` in
    `.streamlit/secrets.toml`, which is gitignored.
 
 Keys are read lazily, only when a provider client is built. They are never
-printed, logged, written to SQLite or included in CSV files. Revoke a key you
-believe has leaked in the Groq console.
+printed, logged, written to a database or included in CSV files. Managed mode
+does not load `.env`; use protected environment variables or Streamlit secrets
+for deployed settings. Revoke a key you believe has leaked in the Groq console.
 
 ### Run command
 
@@ -220,24 +214,10 @@ uv run streamlit run app.py
 ```
 
 Open the local URL printed in the terminal (usually
-<http://localhost:8501>). The workspace starts with guided empty states if the
-database is empty.
+<http://localhost:8501>). Google OIDC is required before any HR screen appears.
 
-Command-line screening still works:
-
-```bash
-# Put PDFs in resumes/ and a description in jd.txt, then:
-uv run hiresense
-
-# Test the key/model without screening:
-uv run hiresense --test-connection
-
-# Automation only: skip the confirmation prompt
-uv run hiresense --yes
-```
-
-The CLI asks you to type `yes` before resume text is sent to Groq. It prints
-names, scores and explanations, but not email addresses or phone numbers.
+The unauthenticated legacy CLI is disabled when `HIRESENSE_STORAGE_MODE` is
+`managed`; it is not a substitute for the authenticated workspace.
 
 ## HR workflow
 
@@ -258,7 +238,7 @@ names, scores and explanations, but not email addresses or phone numbers.
    history, experience uncertainty, matched/missing skills, score components
    and the AI explanation. Add notes or change the manual status.
 7. **Export a CSV.** Choose the current filtered list or the full job list.
-8. **Clean up.** Delete individual candidates/jobs or clear all local data from
+8. **Clean up.** Delete individual candidates/jobs or clear workspace data from
    Privacy & data when the hiring process is over.
 
 HireSense never rejects a candidate automatically.
@@ -288,13 +268,27 @@ appropriately. Excel/XLSX and spreadsheet styling are deliberately unsupported.
 
 ## Configuration
 
-All settings are optional except `GROQ_API_KEY`.
+Managed storage is the default and is required for hosted use. Managed HR
+workflows remain disabled until `HIRESENSE_MANAGED_HR_ENABLED=true` is set in
+the server environment or `[storage] managed_hr_enabled = true` is configured
+in Streamlit secrets after deployment security verification. Configure Google
+OIDC and PostgreSQL/S3 settings in protected deployment secrets; see
+[managed deployment and legacy data handling](docs/SECURITY_AND_DATA_MIGRATION.md)
+for the complete list and requirements. Backend credentials are never read
+from `.env` in managed mode.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GROQ_API_KEY` | — (required for screening) | Your own Groq API key |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Model used for extraction and scoring |
-| `HIRESENSE_DATA_DIR` | `<repo>/data` | SQLite database and stored PDFs |
+| `HIRESENSE_STORAGE_MODE` | `managed` | `managed`, or explicit local-only `sqlite-dev` / `sqlite-test` |
+| `HIRESENSE_MANAGED_HR_ENABLED` | `false` | Explicitly enables managed HR workflows after security verification |
+| `HIRESENSE_DATA_DIR` | — | Required local-only storage root; each identity gets a separate `workspaces/<hash>` directory |
+| `HIRESENSE_DATABASE_URL` | — | Managed PostgreSQL connection URI; TLS required |
+| `HIRESENSE_S3_ENDPOINT_URL` | — | HTTPS endpoint for private S3-compatible storage |
+| `HIRESENSE_S3_BUCKET` | — | Private object bucket |
+| `HIRESENSE_S3_REGION` | — | Object-storage region |
+| `HIRESENSE_S3_ACCESS_KEY_ID` / `HIRESENSE_S3_SECRET_ACCESS_KEY` | — | Object-storage credentials |
 | `HIRESENSE_MAX_BATCH_SIZE` | `25` | Maximum resumes per batch |
 | `HIRESENSE_MAX_PDF_BYTES` | `10485760` (10 MB) | Per-file PDF size limit |
 | `HIRESENSE_MAX_PDF_PAGES` | `10` | Per-file page limit |
@@ -319,7 +313,7 @@ Groq's limits depend on your account, model and plan. Check the current docs:
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
-| `No Groq API key was found` | No key in session, `.env`, environment or secrets | Add your own key; never commit it |
+| `No Groq API key was found` | No key in session, environment or secrets | Add your own key; never commit it |
 | `Groq rejected your API key` (401/403) | Revoked, deleted or truncated key | Copy a fresh key from the Groq console |
 | Rate limit or quota reached (429) | Provider quota for your account/model | Wait, then retry only failed resumes; check current limits |
 | Timeout or connection error | Network, VPN, firewall or provider latency | Check connectivity, then retry failed resumes |
@@ -329,7 +323,7 @@ Groq's limits depend on your account, model and plan. Check the current docs:
 | PDF fails with “no readable text” | Scanned/image-only PDF | Export a text-based PDF; HireSense does not use OCR |
 | Encrypted or corrupt PDF | Password-protected or invalid file | Re-export the PDF without a password |
 | Batch limit message | More files than `HIRESENSE_MAX_BATCH_SIZE` | Split the batch or raise the limit if quota allows |
-| Workspace cannot open | Data folder not writable | Check `HIRESENSE_DATA_DIR` permissions or choose another folder |
+| Workspace cannot open | Missing/invalid managed storage or inaccessible backend | Verify protected PostgreSQL/S3 configuration and network access; the app will not fall back to SQLite |
 | `streamlit` not found | Environment not activated | Use `uv run streamlit run app.py` |
 | PowerShell blocks activation | Execution policy | Keep using `uv run ...` without activating the venv |
 | Excel shows odd characters in CSV | Excel's default encoding | Import as UTF-8; Excel-specific formats are out of scope |
@@ -340,24 +334,22 @@ a key.
 
 ## Data storage, deletion and privacy
 
-Everything is stored under one local directory, `HIRESENSE_DATA_DIR`
-(default `data/`, gitignored):
+Managed deployments store jobs, candidates, scores and review data in a
+dedicated PostgreSQL schema with forced row-level security. Resume PDFs are
+stored in a private S3-compatible bucket under a workspace-specific prefix.
+Until the server-side managed HR opt-in is enabled, managed mode displays only
+the static fictional demo and does not initialize either backend.
+Every repository operation and object read/delete is bound to the verified
+Google OIDC subject. Resumes are never served from a public/static folder and
+the app does not create public or presigned object URLs.
 
-```text
-data/
-    hiresense.db          SQLite database (schema version 3)
-    uploads/<sha256>.pdf  Content-addressed PDF blobs
-```
-
-- PDFs are named by their SHA-256 hash. Identical bytes are stored once.
-- Stored paths are relative and resolved only inside the data directory;
-  traversal attempts are rejected. PDFs are never served from a public/static
-  folder. The only way to open one is the explicit profile download.
-- Original filenames are reduced to a safe basename before storage.
-- `.gitignore` excludes `.env`, `.streamlit/secrets.toml`, `data/`, `uploads/`,
-  `resumes/`, `reports/`, `exports/`, `jd.txt`, `*.csv`, `*.pdf`, `*.db` and
-  `*.log`. `.env.example` remains tracked; `samples/resumes/*.pdf` is the only
-  PDF exception.
+Explicit local development/test modes use isolated SQLite files and local
+content-addressed PDF storage beneath
+`HIRESENSE_DATA_DIR/workspaces/<workspace-hash>`. SQLite is not a production
+fallback. The legacy shared SQLite database has no trusted ownership mapping;
+the app leaves it untouched and never assigns its records to the first user.
+See [SECURITY_AND_DATA_MIGRATION.md](docs/SECURITY_AND_DATA_MIGRATION.md)
+before planning any backup or import.
 
 Persisted tables:
 
@@ -371,13 +363,19 @@ Persisted tables:
 
 ### What leaves this machine
 
-- **Only after confirmation**, extracted resume text is sent to Groq for
-  analysis. The PDF itself is not uploaded.
+- In managed deployments, jobs, candidate records and screening results are
+  sent to the configured PostgreSQL service, and resume PDFs are stored in the
+  configured private S3-compatible service. Review those providers' location,
+  retention, encryption and access controls before using real data.
+- **Only after confirmation**, extracted resume text and the request's Groq
+  API credential are sent to Groq for analysis. The PDF itself is not sent to
+  Groq.
 - Groq's retention and privacy terms apply to the text they receive. Only
   upload resumes you are permitted to process.
 - HireSense sends no analytics or telemetry anywhere else.
-- API keys stay in memory, `.env`, the environment or Streamlit secrets. They
-  are not logged, stored in SQLite or exported.
+- API keys are read from session memory, the process environment or Streamlit
+  secrets and used only to authenticate Groq requests. They are not logged,
+  stored in a database or exported.
 - Error messages contain file names and provider status, never full resume
   contents or keys.
 
@@ -389,8 +387,8 @@ Every deletion requires explicit confirmation:
   and any PDF blob no longer referenced by another candidate.
 - **Job record → Delete:** removes the job and its screening results; candidate
   records and PDFs are kept.
-- **Privacy & data → Delete all local data:** removes all candidates, jobs,
-  results, notes and stored PDFs.
+- **Privacy & data → Delete all workspace data:** removes only that signed-in
+  identity's candidates, jobs, results, notes and stored PDFs.
 
 The store API exposes the same operations with `confirm=True`. Exported CSVs and
 copies of resumes kept elsewhere are not deleted by the app. Delete them
@@ -438,7 +436,10 @@ LLM judgments can be biased or incorrect. Review the evidence yourself.
 - Inline PDF preview depends on Streamlit's optional `streamlit[pdf]`
   component. Download works without it.
 - The job description uploader accepts `.txt` only.
-- The SQLite store is designed for a single local user, not concurrent teams.
+- The PostgreSQL/S3-compatible implementation must still be validated against
+  the target provider and deployment's permissions, backup and recovery
+  policies. Automated tests use mocks and do not establish production
+  readiness.
 
 ## Roadmap
 
@@ -472,19 +473,21 @@ Copyright (c) 2026 Imposter16.
 ```text
 app.py                     Streamlit entry point
 src/hiresense/
-    config.py              settings, paths, BYOK key resolution, data dir
+    auth.py                Google OIDC validation and session identity binding
+    config.py              settings, managed-backend config and BYOK resolution
     errors.py              friendly domain errors
-    cli.py                 command-line screening
-    db.py                  SQLite connections and schema migrations
-    repositories.py        parameterized queries
-    store.py               local store facade and confirmed deletions
+    cli.py                 local-only legacy screening command
+    db.py                  PostgreSQL/RLS and isolated SQLite connections
+    repositories.py        workspace-scoped parameterized queries
+    store.py               identity-bound store facade and confirmed deletions
     normalization.py       email/phone normalization
     schemas/               Pydantic models
     services/              scoring, LLM, PDF, jobs, ranking, export, storage
     ui/                    dashboard, screening, candidates, jobs, privacy
 tests/                     offline tests with synthetic PDFs and mocked LLM
 samples/                   fictional job description and resumes
-docs/SCREENSHOTS.md        safe screenshot and demo checklist
+docs/SECURITY_AND_DATA_MIGRATION.md  managed config and legacy data procedure
+docs/SCREENSHOTS.md                 safe screenshot and demo checklist
 ```
 
 ## Tests
