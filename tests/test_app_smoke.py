@@ -82,7 +82,9 @@ def test_managed_default_is_authenticated_read_only_synthetic_demo(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "managed")
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
     monkeypatch.delenv("HIRESENSE_MANAGED_HR_ENABLED", raising=False)
+    monkeypatch.setattr(config, "managed_hr_workflows_enabled", lambda: False)
     identity = auth.WorkspaceIdentity(
         issuer=auth.GOOGLE_CANONICAL_ISSUER,
         subject="synthetic-demo-user",
@@ -152,6 +154,35 @@ def test_managed_default_is_authenticated_read_only_synthetic_demo(
     ):
         find_button(app, nav_label).click().run()
         assert_read_only_demo(page_title, expected_content)
+
+
+def test_hosted_sqlite_mode_shows_error_without_opening_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-dev")
+    identity = auth.WorkspaceIdentity(
+        issuer=auth.GOOGLE_CANONICAL_ISSUER,
+        subject="hosted-sqlite-user",
+        identity_key="c" * 64,
+    )
+    monkeypatch.setattr(auth, "current_identity", lambda: identity)
+    monkeypatch.setattr(
+        HireSenseStore,
+        "for_identity",
+        classmethod(
+            lambda cls, identity, *, data_root=None: pytest.fail(
+                "hosted SQLite rejection must happen before store creation"
+            )
+        ),
+    )
+    app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+
+    app.run()
+
+    assert list(app.exception) == []
+    assert any("hosted runtime" in item.value for item in app.error)
+    assert len(app.file_uploader) == 0
 
 
 def test_empty_dashboard_renders(workspace) -> None:

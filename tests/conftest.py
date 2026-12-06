@@ -16,6 +16,7 @@ if str(SRC) not in sys.path:
 def isolate_local_test_storage(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.setenv("HIRESENSE_LOCAL_DEV", "1")
     monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-test")
     monkeypatch.setenv(
         "HIRESENSE_DATA_DIR", str(tmp_path / "hiresense-test-data")

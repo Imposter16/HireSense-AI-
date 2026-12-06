@@ -160,7 +160,9 @@ uv sync
 
 The launcher explicitly selects `sqlite-dev` and a dedicated data directory
 under `%LOCALAPPDATA%\HireSense\local-dev`; it requires no PostgreSQL or S3
-settings. Google sign-in is still required.
+settings. It also sets the explicit `HIRESENSE_LOCAL_DEV=1` marker required
+for SQLite; unmarked or hosted runtimes reject both SQLite modes. Google
+sign-in is still required.
 
 ```powershell
 uv run streamlit run app.py

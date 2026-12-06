@@ -156,8 +156,14 @@ def main() -> None:
         st.stop()
 
     auth.bind_session_identity(st.session_state, identity.identity_key)
+    try:
+        storage_mode = config.storage_mode()
+    except StorageConfigurationError as exc:
+        st.error(str(exc))
+        st.stop()
+
     managed_demo = (
-        config.storage_mode() == "managed"
+        storage_mode == "managed"
         and not config.managed_hr_workflows_enabled()
     )
     access_mode = "managed-synthetic-demo" if managed_demo else "hr-workspace"

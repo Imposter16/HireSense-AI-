@@ -76,9 +76,12 @@ accessibility, but S3-compatible APIs do not provide a provider-neutral way
 for this app to prove the bucket's public-access policy; verify that policy
 outside the application.
 
-`sqlite-dev` and `sqlite-test` are explicit local-only modes. On Windows,
-`run-local.ps1` selects `sqlite-dev` and sets a dedicated data root under
-`%LOCALAPPDATA%\HireSense\local-dev`, requiring no managed backend settings.
+`sqlite-dev` and `sqlite-test` are local-only modes. An unmarked runtime is
+classified as hosted; setting `HIRESENSE_STORAGE_MODE` to either SQLite mode
+then fails closed. The Windows `run-local.ps1` launcher sets the explicit
+`HIRESENSE_LOCAL_DEV=1` marker, selects `sqlite-dev`, and sets a dedicated data
+root under `%LOCALAPPDATA%\HireSense\local-dev`, requiring no managed backend
+settings. Do not set the local marker in a hosted deployment.
 Local SQLite stores are isolated beneath
 `HIRESENSE_DATA_DIR/workspaces/<workspace-hash>`.
 They are not a production HR-data backend. `.env` loading is limited to

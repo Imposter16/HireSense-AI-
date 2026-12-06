@@ -42,6 +42,39 @@ def test_defaults(clean_env) -> None:
     assert settings.max_pdf_bytes == 10 * 1024 * 1024
 
 
+def test_unknown_runtime_defaults_to_hosted_managed(monkeypatch) -> None:
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.delenv("HIRESENSE_STORAGE_MODE", raising=False)
+
+    assert config.runtime_profile() == "hosted"
+    assert config.storage_mode() == "managed"
+
+
+@pytest.mark.parametrize("mode", ["sqlite-dev", "sqlite-test"])
+def test_hosted_runtime_rejects_sqlite_modes(mode: str, monkeypatch) -> None:
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", mode)
+
+    with pytest.raises(config.StorageConfigurationError, match="hosted"):
+        config.storage_mode()
+
+
+def test_local_runtime_allows_explicit_sqlite_dev(monkeypatch) -> None:
+    monkeypatch.setenv("HIRESENSE_LOCAL_DEV", "1")
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-dev")
+
+    assert config.runtime_profile() == "local-dev"
+    assert config.storage_mode() == "sqlite-dev"
+
+
+def test_unknown_storage_mode_fails_closed(monkeypatch) -> None:
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-ish")
+
+    with pytest.raises(config.StorageConfigurationError, match="storage mode"):
+        config.storage_mode()
+
+
 def test_environment_overrides(clean_env) -> None:
     clean_env.setenv("GROQ_MODEL", "openai/gpt-oss-20b")
     clean_env.setenv("HIRESENSE_MAX_BATCH_SIZE", "7")

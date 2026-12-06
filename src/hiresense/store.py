@@ -45,8 +45,9 @@ class HireSenseStore:
         database: Database | PostgresDatabase | None = None,
         storage: ResumeStorage | S3ResumeStorage | None = None,
     ) -> None:
+        mode = config.storage_mode()
         if (
-            config.storage_mode() == "managed"
+            mode == "managed"
             and not config.managed_hr_workflows_enabled()
         ):
             raise StorageConfigurationError(
@@ -59,7 +60,7 @@ class HireSenseStore:
                 "Provide both a database and private storage backend."
             )
         if (
-            config.storage_mode() == "managed"
+            mode == "managed"
             and database is not None
             and (
                 not isinstance(database, PostgresDatabase)
@@ -71,7 +72,7 @@ class HireSenseStore:
                 "storage; local backends are not allowed."
             )
         if database is None:
-            if config.storage_mode() not in {"sqlite-test", "sqlite-dev"}:
+            if mode not in {"sqlite-test", "sqlite-dev"}:
                 raise StorageConfigurationError(
                     "The managed application store must be created with "
                     "HireSenseStore.for_identity(). SQLite is available only "

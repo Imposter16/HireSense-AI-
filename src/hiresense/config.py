@@ -1,9 +1,9 @@
 """Configuration, limits and BYOK credential resolution.
 
 Runtime limits can be overridden through environment variables. A local
-``.env`` file is loaded only in explicit SQLite development mode; managed
-credentials come from protected environment variables or Streamlit secrets.
-No secret is read at import time.
+``.env`` file is loaded only in explicitly marked local SQLite development
+mode; managed credentials come from protected environment variables or
+Streamlit secrets. No secret is read at import time.
 """
 
 from __future__ import annotations
@@ -76,9 +76,35 @@ class StorageConfigurationError(RuntimeError):
     """Raised when a safe storage backend is not configured."""
 
 
+LOCAL_RUNTIME_MARKER = "HIRESENSE_LOCAL_DEV"
+_STORAGE_MODES = frozenset({"managed", "sqlite-dev", "sqlite-test"})
+
+
+def runtime_profile() -> str:
+    """Classify an explicitly marked local launcher; default to hosted."""
+    return (
+        "local-dev"
+        if os.getenv(LOCAL_RUNTIME_MARKER, "").strip() == "1"
+        else "hosted"
+    )
+
+
 def storage_mode() -> str:
-    """Return the explicit storage mode; managed storage is the safe default."""
-    return os.getenv("HIRESENSE_STORAGE_MODE", "managed").strip().lower()
+    """Validate storage mode, defaulting to hosted managed mode."""
+    mode = os.getenv("HIRESENSE_STORAGE_MODE", "").strip().lower() or "managed"
+    if mode not in _STORAGE_MODES:
+        raise StorageConfigurationError(
+            "Invalid storage mode: HIRESENSE_STORAGE_MODE must be "
+            "'managed', 'sqlite-dev', or "
+            "'sqlite-test'."
+        )
+    if mode in {"sqlite-dev", "sqlite-test"} and runtime_profile() != "local-dev":
+        raise StorageConfigurationError(
+            "SQLite storage modes are not permitted in the hosted runtime. "
+            "Use managed storage, or run run-local.ps1 for the explicit "
+            "HIRESENSE_LOCAL_DEV=1 local marker."
+        )
+    return mode
 
 
 def managed_hr_workflows_enabled() -> bool:
@@ -159,6 +185,8 @@ def managed_storage_config() -> ManagedStorageConfig:
         if query_sslmode:
             sslmode = query_sslmode[-1].lower()
         parsed_endpoint = urlsplit(endpoint or "")
+        database_port = parsed_database.port
+        endpoint_port = parsed_endpoint.port
     except ValueError as exc:
         raise StorageConfigurationError(
             "Managed storage URLs are invalid."
@@ -171,6 +199,17 @@ def managed_storage_config() -> ManagedStorageConfig:
     if not parsed_database.hostname:
         raise StorageConfigurationError(
             "HIRESENSE_DATABASE_URL must include a PostgreSQL host."
+        )
+    if not parsed_database.path.strip("/"):
+        raise StorageConfigurationError(
+            "HIRESENSE_DATABASE_URL must include a database name."
+        )
+    if (
+        (database_port is not None and not 1 <= database_port <= 65535)
+        or (endpoint_port is not None and not 1 <= endpoint_port <= 65535)
+    ):
+        raise StorageConfigurationError(
+            "Managed storage URLs contain an invalid port."
         )
     if sslmode not in {"require", "verify-ca", "verify-full"}:
         raise StorageConfigurationError(
@@ -186,6 +225,12 @@ def managed_storage_config() -> ManagedStorageConfig:
     ):
         raise StorageConfigurationError(
             "HIRESENSE_S3_ENDPOINT_URL must be an HTTPS endpoint URL."
+        )
+    if "/" in (bucket or "") or "\\" in (bucket or "") or any(
+        character.isspace() for character in (bucket or "")
+    ):
+        raise StorageConfigurationError(
+            "HIRESENSE_S3_BUCKET must be a single valid bucket name."
         )
     if (
         not schema

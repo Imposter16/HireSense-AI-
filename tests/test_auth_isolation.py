@@ -126,6 +126,7 @@ def test_managed_storage_is_the_default_and_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HIRESENSE_STORAGE_MODE", raising=False)
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
     monkeypatch.setenv("HIRESENSE_MANAGED_HR_ENABLED", "true")
     monkeypatch.setattr(
         config,
@@ -138,6 +139,25 @@ def test_managed_storage_is_the_default_and_fails_closed(
 
     with pytest.raises(StorageConfigurationError, match="not configured"):
         HireSenseStore.for_identity(verified_identity("managed-user"), data_root=tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("mode", ["sqlite-dev", "sqlite-test"])
+def test_hosted_sqlite_modes_are_rejected_at_store_boundary(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", mode)
+    identity = verified_identity(f"hosted-{mode}")
+
+    with pytest.raises(StorageConfigurationError, match="hosted"):
+        HireSenseStore.for_identity(identity, data_root=tmp_path / "identity")
+    with pytest.raises(StorageConfigurationError, match="hosted"):
+        HireSenseStore(
+            data_dir=tmp_path / "direct",
+            workspace_id="a" * 64,
+        )
 
     assert list(tmp_path.iterdir()) == []
 
@@ -168,6 +188,7 @@ def test_local_sqlite_mode_needs_no_managed_settings(
     from hiresense.services.storage_service import ResumeStorage
 
     monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "sqlite-dev")
+    monkeypatch.setenv("HIRESENSE_LOCAL_DEV", "1")
     monkeypatch.setenv("HIRESENSE_DATA_DIR", str(tmp_path / "local-data"))
     monkeypatch.delenv("HIRESENSE_MANAGED_HR_ENABLED", raising=False)
     monkeypatch.setattr(
@@ -184,6 +205,74 @@ def test_local_sqlite_mode_needs_no_managed_settings(
     assert isinstance(store.storage, ResumeStorage)
     assert store.database_path == store.data_dir / "hiresense.db"
     assert store.data_dir.is_relative_to(tmp_path / "local-data")
+
+
+@pytest.mark.parametrize(
+    ("provided_settings", "message"),
+    [
+        ({}, "Managed storage is not configured"),
+        (
+            {
+                "HIRESENSE_DATABASE_URL": "postgresql://db.invalid",
+                "HIRESENSE_S3_ENDPOINT_URL": "https://objects.invalid",
+                "HIRESENSE_S3_BUCKET": "synthetic-bucket",
+                "HIRESENSE_S3_REGION": "synthetic-region",
+                "HIRESENSE_S3_ACCESS_KEY_ID": "synthetic-access",
+                "HIRESENSE_S3_SECRET_ACCESS_KEY": "synthetic-secret",
+            },
+            "database name",
+        ),
+        (
+            {
+                "HIRESENSE_DATABASE_URL": (
+                    "postgresql://test:test@db.invalid/hiresense"
+                ),
+                "HIRESENSE_S3_ENDPOINT_URL": (
+                    "https://objects.invalid:not-a-port"
+                ),
+                "HIRESENSE_S3_BUCKET": "synthetic-bucket",
+                "HIRESENSE_S3_REGION": "synthetic-region",
+                "HIRESENSE_S3_ACCESS_KEY_ID": "synthetic-access",
+                "HIRESENSE_S3_SECRET_ACCESS_KEY": "synthetic-secret",
+            },
+            "Managed storage URLs are invalid",
+        ),
+    ],
+)
+def test_enabled_managed_hr_rejects_missing_or_malformed_config(
+    provided_settings: dict[str, str],
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = types.ModuleType("streamlit")
+    module.secrets = {}
+    monkeypatch.setitem(sys.modules, "streamlit", module)
+    monkeypatch.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    monkeypatch.setenv("HIRESENSE_STORAGE_MODE", "managed")
+    monkeypatch.setenv("HIRESENSE_MANAGED_HR_ENABLED", "true")
+    for name in (
+        "HIRESENSE_DATABASE_URL",
+        "HIRESENSE_DATABASE_SSLMODE",
+        "HIRESENSE_DATABASE_SCHEMA",
+        "HIRESENSE_S3_ENDPOINT_URL",
+        "HIRESENSE_S3_BUCKET",
+        "HIRESENSE_S3_REGION",
+        "HIRESENSE_S3_ACCESS_KEY_ID",
+        "HIRESENSE_S3_SECRET_ACCESS_KEY",
+        "HIRESENSE_S3_SESSION_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in provided_settings.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(StorageConfigurationError, match=message):
+        HireSenseStore.for_identity(
+            verified_identity("managed-invalid-config"),
+            data_root=tmp_path / "must-not-be-created",
+        )
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_managed_store_keeps_postgres_and_s3_backends(
