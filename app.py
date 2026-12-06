@@ -169,7 +169,7 @@ def main() -> None:
     _ensure_state()
     _sidebar(read_only_demo=managed_demo)
     if managed_demo:
-        render_demo(st.session_state.page)
+        render_demo()
         return
 
     try:

@@ -81,7 +81,8 @@ _PAGE_RENDERERS = {
 }
 
 
-def render(page: str = "Dashboard") -> None:
+def render() -> None:
+    page = st.session_state.get("page", "Dashboard")
     page_title = _PAGE_TITLES.get(page, "Dashboard")
     st.title(page_title)
     st.info(

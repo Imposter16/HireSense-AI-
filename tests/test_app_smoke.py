@@ -138,6 +138,9 @@ def test_managed_default_is_authenticated_read_only_synthetic_demo(
         assert "object storage" not in visible_copy.lower()
         assert len(app.file_uploader) == 0
         assert len(app.get("download_button")) == 0
+        assert len(app.text_input) == 0
+        assert len(app.text_area) == 0
+        assert len(app.selectbox) == 0
         assert [button.label for button in app.button] == navigation + ["Sign out"]
 
     assert_read_only_demo("Dashboard", "Casey Example")
