@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from hiresense.config import model_name
+from hiresense.services.storage_service import StorageError
 from hiresense.store import HireSenseStore
 from hiresense.ui import components
 
@@ -61,8 +62,8 @@ def render(store: HireSenseStore) -> None:
 
     components.page_header(
         "Privacy & data",
-        "Where candidate data lives, what leaves this machine, how scores "
-        "should be read, and how to delete local data.",
+        "Where candidate data lives, what leaves this workspace, how scores "
+        "should be read, and how to delete workspace data.",
         eyebrow="RESPONSIBLE USE",
     )
 
@@ -78,7 +79,7 @@ def render(store: HireSenseStore) -> None:
     with left:
         _render_storage(store)
         st.markdown("<div style='height:0.7rem'></div>", unsafe_allow_html=True)
-        _render_transmission()
+        _render_transmission(store)
         st.markdown("<div style='height:0.7rem'></div>", unsafe_allow_html=True)
         _render_responsible_use()
         st.markdown("<div style='height:0.7rem'></div>", unsafe_allow_html=True)
@@ -97,55 +98,80 @@ def _render_storage(store: HireSenseStore) -> None:
     job_count = store.jobs.count()
     screening_count = store.screenings.count()
     try:
-        pdf_count = len(list(store.storage.uploads_dir.glob("*.pdf")))
-    except OSError:  # pragma: no cover - defensive for unusual file systems
-        pdf_count = 0
+        pdf_count = str(store.storage.count())
+    except (OSError, StorageError):
+        pdf_count = "unavailable"
 
     with st.container(border=True):
         components.section_header(
             "Where your data lives",
-            "Everything stays in one local folder on this machine.",
+            "Each authenticated Google identity has a separate workspace.",
+        )
+        location = (
+            f"Local development data folder: {store.data_dir}"
+            if store.data_dir is not None
+            else "Storage: managed PostgreSQL and private S3-compatible "
+            "object storage."
         )
         st.markdown(
             _bullets(
                 [
-                    f"Data folder: {store.data_dir}",
-                    "SQLite database: hiresense.db (jobs, candidates, scores, "
-                    "notes, duplicate decisions).",
-                    "Uploaded PDFs: uploads/<sha256>.pdf, named by content "
-                    "hash rather than the original filename.",
+                    location,
+                    f"Database: {store.database_description} (jobs, "
+                    "candidates, scores, notes and duplicate decisions).",
+                    f"Resume storage: {store.storage_description}; objects "
+                    "are private and use workspace-scoped content hashes.",
                     f"Stored now: {candidate_count} candidate(s), "
                     f"{job_count} job(s), {screening_count} screening result(s), "
                     f"{pdf_count} PDF file(s).",
-                    "The data folder, uploads and common report names are "
-                    "listed in .gitignore and are not served as a public or "
-                    "static folder.",
-                    "PDFs can only be opened through an explicit download in "
-                    "the candidate profile; there is no public URL to a resume.",
+                    "Every database query and object operation is scoped to "
+                    "the authenticated workspace. Resumes are downloaded only "
+                    "after an authorized profile lookup; no public object URL "
+                    "is generated.",
                 ]
             ),
             unsafe_allow_html=True,
         )
 
 
-def _render_transmission() -> None:
+def _render_transmission(store: HireSenseStore) -> None:
     with st.container(border=True):
+        storage_notice = (
+            "Managed PostgreSQL and private object storage are used for this "
+            "signed-in workspace."
+            if store.data_dir is None
+            else "This is explicit local development storage; it is not "
+            "intended for production HR data."
+        )
         components.section_header(
-            "What leaves this machine",
-            "Only when you confirm screening.",
+            "Data storage and transmission",
+            storage_notice,
+        )
+        stored_data = (
+            "Jobs, candidate details, scores and notes are stored in the "
+            "configured managed PostgreSQL service. Resume PDFs are stored "
+            "in the configured private S3-compatible service under this "
+            "workspace's private prefix."
+            if store.data_dir is None
+            else "Jobs, candidate details, scores and notes are stored in "
+            "this local workspace's isolated SQLite database. PDFs remain "
+            "under its private local uploads directory."
         )
         st.markdown(
             _bullets(
                 [
+                    stored_data,
                     "Extracted resume text is sent to Groq, the configured "
                     f"LLM provider, using the model '{model_name()}' from "
-                    "GROQ_MODEL. The PDF file itself is not uploaded.",
+                    "GROQ_MODEL, only after confirmation. The PDF itself is "
+                    "not sent to Groq.",
                     "The Screening screen shows a disclosure and requires an "
                     "explicit confirmation before any resume text is sent. "
                     "Without that confirmation, no provider request is made.",
-                    "Your API key is read from the session field, environment, "
-                    ".env or Streamlit secrets. It is never written to the "
-                    "database, CSV files or logs.",
+                    "Your API key is used to authenticate the Groq request "
+                    "and is read from the session field, environment or "
+                    "Streamlit secrets. It is never written to the database, "
+                    "CSV files or logs.",
                     "Groq's own retention and privacy terms apply to the text "
                     "they receive. Only upload resumes you are allowed to "
                     "process.",
@@ -219,8 +245,8 @@ def _render_scoring_limits() -> None:
 def _render_deletion(store: HireSenseStore) -> None:
     with st.container(border=True):
         components.section_header(
-            "Delete all local data",
-            "Permanent and irreversible.",
+            "Delete all workspace data",
+            "Permanent and irreversible for this account's workspace.",
         )
         candidate_count = store.candidates.count()
         job_count = store.jobs.count()
@@ -228,29 +254,29 @@ def _render_deletion(store: HireSenseStore) -> None:
             f"<div class='hs-muted' style='margin-top:0.5rem'>"
             f"{candidate_count} candidate record(s), {job_count} job(s), all "
             "screening results, notes and stored PDFs will be removed from "
-            "this machine.</div>",
+            "this workspace.</div>",
             unsafe_allow_html=True,
         )
         nonce = int(st.session_state.privacy_clear_nonce)
         confirm = st.checkbox(
-            "I understand this permanently deletes every local candidate, "
+            "I understand this permanently deletes every workspace candidate, "
             "job, result and stored PDF.",
             key=f"privacy_clear_confirm_{nonce}",
         )
         if st.button(
-            "Delete all local data",
+            "Delete all workspace data",
             type="primary",
             use_container_width=True,
             disabled=not confirm,
             key=f"privacy_clear_button_{nonce}",
         ):
-            removed = store.clear_local_data(confirm=True)
+            removed = store.clear_workspace_data(confirm=True)
             for key in CLEARED_STATE:
                 st.session_state.pop(key, None)
             st.session_state.privacy_clear_nonce = nonce + 1
             st.session_state.flash = (
                 "success",
-                f"Deleted all local data. Removed {removed} stored PDF file(s).",
+                f"Deleted workspace data. Removed {removed} stored PDF file(s).",
             )
             st.rerun()
         st.caption(

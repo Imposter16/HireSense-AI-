@@ -134,6 +134,7 @@ class JobRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._workspace_id = db.workspace_id
 
     def create(
         self,
@@ -148,12 +149,14 @@ class JobRepository:
             cursor = connection.execute(
                 """
                 INSERT INTO jobs (
-                    title, description, must_have_skills,
+                    workspace_id, title, description, must_have_skills,
                     nice_to_have_skills, min_experience_years, created_at,
                     location, employment_type, archived_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                RETURNING id
                 """,
                 (
+                    self._workspace_id,
                     jd.job_title,
                     description,
                     json.dumps(jd.must_have_skills, ensure_ascii=False),
@@ -164,7 +167,7 @@ class JobRepository:
                     employment_type,
                 ),
             )
-            job_id = int(cursor.lastrowid)
+            job_id = int(cursor.fetchone()["id"])
         record = self.get(job_id)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError("Job could not be read after insert")
@@ -173,17 +176,19 @@ class JobRepository:
     def get(self, job_id: int) -> JobRecord | None:
         with self._db.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM jobs WHERE id = ?", (job_id,)
+                "SELECT * FROM jobs WHERE id = ? AND workspace_id = ?",
+                (job_id, self._workspace_id),
             ).fetchone()
         return _job(row) if row is not None else None
 
     def list(self, *, include_archived: bool = False) -> list[JobRecord]:
-        query = "SELECT * FROM jobs"
+        query = "SELECT * FROM jobs WHERE workspace_id = ?"
+        parameters: tuple[object, ...] = (self._workspace_id,)
         if not include_archived:
-            query += " WHERE archived_at IS NULL"
+            query += " AND archived_at IS NULL"
         query += " ORDER BY id DESC"
         with self._db.connection() as connection:
-            rows = connection.execute(query).fetchall()
+            rows = connection.execute(query, parameters).fetchall()
         return [_job(row) for row in rows]
 
     def update(
@@ -205,7 +210,7 @@ class JobRepository:
                     title = ?, description = ?, must_have_skills = ?,
                     nice_to_have_skills = ?, min_experience_years = ?,
                     location = ?, employment_type = ?
-                WHERE id = ?
+                WHERE id = ? AND workspace_id = ?
                 """,
                 (
                     title,
@@ -216,6 +221,7 @@ class JobRepository:
                     location,
                     employment_type,
                     job_id,
+                    self._workspace_id,
                 ),
             )
         return self.get(job_id)
@@ -223,15 +229,18 @@ class JobRepository:
     def archive(self, job_id: int) -> JobRecord | None:
         with self._db.connection() as connection:
             connection.execute(
-                "UPDATE jobs SET archived_at = ? WHERE id = ?",
-                (utc_now(), job_id),
+                "UPDATE jobs SET archived_at = ? WHERE id = ? "
+                "AND workspace_id = ?",
+                (utc_now(), job_id, self._workspace_id),
             )
         return self.get(job_id)
 
     def restore(self, job_id: int) -> JobRecord | None:
         with self._db.connection() as connection:
             connection.execute(
-                "UPDATE jobs SET archived_at = NULL WHERE id = ?", (job_id,)
+                "UPDATE jobs SET archived_at = NULL WHERE id = ? "
+                "AND workspace_id = ?",
+                (job_id, self._workspace_id),
             )
         return self.get(job_id)
 
@@ -239,21 +248,27 @@ class JobRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM jobs WHERE archived_at IS NULL"
+                    "SELECT COUNT(*) FROM jobs "
+                    "WHERE workspace_id = ? AND archived_at IS NULL",
+                    (self._workspace_id,),
                 ).fetchone()[0]
             )
 
     def delete(self, job_id: int) -> bool:
         with self._db.connection() as connection:
             cursor = connection.execute(
-                "DELETE FROM jobs WHERE id = ?", (job_id,)
+                "DELETE FROM jobs WHERE id = ? AND workspace_id = ?",
+                (job_id, self._workspace_id),
             )
         return cursor.rowcount > 0
 
     def count(self) -> int:
         with self._db.connection() as connection:
             return int(
-                connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+                connection.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE workspace_id = ?",
+                    (self._workspace_id,),
+                ).fetchone()[0]
             )
 
 
@@ -262,6 +277,7 @@ class CandidateRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._workspace_id = db.workspace_id
 
     def create(self, name: str, email: str = "", phone: str = "") -> CandidateRecord:
         now = utc_now()
@@ -269,11 +285,13 @@ class CandidateRepository:
             cursor = connection.execute(
                 """
                 INSERT INTO candidates (
-                    name, email, phone, review_status, notes,
+                    workspace_id, name, email, phone, review_status, notes,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, '', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, '', ?, ?)
+                RETURNING id
                 """,
                 (
+                    self._workspace_id,
                     name.strip(),
                     normalize_email(email),
                     normalize_phone(phone),
@@ -282,7 +300,7 @@ class CandidateRepository:
                     now,
                 ),
             )
-            candidate_id = int(cursor.lastrowid)
+            candidate_id = int(cursor.fetchone()["id"])
         record = self.get(candidate_id)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError("Candidate could not be read after insert")
@@ -291,14 +309,17 @@ class CandidateRepository:
     def get(self, candidate_id: int) -> CandidateRecord | None:
         with self._db.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
+                "SELECT * FROM candidates WHERE id = ? AND workspace_id = ?",
+                (candidate_id, self._workspace_id),
             ).fetchone()
         return _candidate(row) if row is not None else None
 
     def list(self) -> list[CandidateRecord]:
         with self._db.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM candidates ORDER BY id DESC"
+                "SELECT * FROM candidates WHERE workspace_id = ? "
+                "ORDER BY id DESC",
+                (self._workspace_id,),
             ).fetchall()
         return [_candidate(row) for row in rows]
 
@@ -308,8 +329,9 @@ class CandidateRepository:
             return []
         with self._db.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM candidates WHERE email = ? ORDER BY id",
-                (normalized,),
+                "SELECT * FROM candidates WHERE email = ? "
+                "AND workspace_id = ? ORDER BY id",
+                (normalized, self._workspace_id),
             ).fetchall()
         return [_candidate(row) for row in rows]
 
@@ -319,8 +341,9 @@ class CandidateRepository:
             return []
         with self._db.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM candidates WHERE phone = ? ORDER BY id",
-                (normalized,),
+                "SELECT * FROM candidates WHERE phone = ? "
+                "AND workspace_id = ? ORDER BY id",
+                (normalized, self._workspace_id),
             ).fetchall()
         return [_candidate(row) for row in rows]
 
@@ -338,8 +361,9 @@ class CandidateRepository:
         values.append(candidate_id)
         with self._db.connection() as connection:
             connection.execute(
-                f"UPDATE candidates SET {', '.join(assignments)} WHERE id = ?",
-                values,
+                f"UPDATE candidates SET {', '.join(assignments)} "
+                "WHERE id = ? AND workspace_id = ?",
+                values + [self._workspace_id],
             )
         return self.get(candidate_id)
 
@@ -348,15 +372,17 @@ class CandidateRepository:
     ) -> CandidateRecord | None:
         with self._db.connection() as connection:
             connection.execute(
-                "UPDATE candidates SET notes = ?, updated_at = ? WHERE id = ?",
-                (notes, utc_now(), candidate_id),
+                "UPDATE candidates SET notes = ?, updated_at = ? "
+                "WHERE id = ? AND workspace_id = ?",
+                (notes, utc_now(), candidate_id, self._workspace_id),
             )
         return self.get(candidate_id)
 
     def delete(self, candidate_id: int) -> bool:
         with self._db.connection() as connection:
             cursor = connection.execute(
-                "DELETE FROM candidates WHERE id = ?", (candidate_id,)
+                "DELETE FROM candidates WHERE id = ? AND workspace_id = ?",
+                (candidate_id, self._workspace_id),
             )
         return cursor.rowcount > 0
 
@@ -364,7 +390,8 @@ class CandidateRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates"
+                    "SELECT COUNT(*) FROM candidates WHERE workspace_id = ?",
+                    (self._workspace_id,),
                 ).fetchone()[0]
             )
 
@@ -374,6 +401,7 @@ class ResumeFileRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._workspace_id = db.workspace_id
 
     def create_or_get(
         self,
@@ -393,11 +421,14 @@ class ResumeFileRepository:
             cursor = connection.execute(
                 """
                 INSERT INTO resume_files (
-                    candidate_id, original_filename, stored_path, sha256,
+                    workspace_id, candidate_id, original_filename,
+                    stored_path, sha256,
                     size_bytes, page_count, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                RETURNING id
                 """,
                 (
+                    self._workspace_id,
                     candidate_id,
                     original_filename,
                     stored_path,
@@ -407,7 +438,7 @@ class ResumeFileRepository:
                     utc_now(),
                 ),
             )
-            file_id = int(cursor.lastrowid)
+            file_id = int(cursor.fetchone()["id"])
         record = self.get(file_id)
         if record is None:  # pragma: no cover - defensive
             raise RuntimeError("Resume file could not be read after insert")
@@ -416,7 +447,8 @@ class ResumeFileRepository:
     def get(self, file_id: int) -> ResumeFileRecord | None:
         with self._db.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM resume_files WHERE id = ?", (file_id,)
+                "SELECT * FROM resume_files WHERE id = ? AND workspace_id = ?",
+                (file_id, self._workspace_id),
             ).fetchone()
         return _resume_file(row) if row is not None else None
 
@@ -427,17 +459,18 @@ class ResumeFileRepository:
             row = connection.execute(
                 """
                 SELECT * FROM resume_files
-                WHERE candidate_id = ? AND sha256 = ?
+                WHERE candidate_id = ? AND sha256 = ? AND workspace_id = ?
                 """,
-                (candidate_id, sha256),
+                (candidate_id, sha256, self._workspace_id),
             ).fetchone()
         return _resume_file(row) if row is not None else None
 
     def find_by_sha(self, sha256: str) -> list[ResumeFileRecord]:
         with self._db.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM resume_files WHERE sha256 = ? ORDER BY id",
-                (sha256,),
+                "SELECT * FROM resume_files WHERE sha256 = ? "
+                "AND workspace_id = ? ORDER BY id",
+                (sha256, self._workspace_id),
             ).fetchall()
         return [_resume_file(row) for row in rows]
 
@@ -446,9 +479,9 @@ class ResumeFileRepository:
             rows = connection.execute(
                 """
                 SELECT * FROM resume_files
-                WHERE candidate_id = ? ORDER BY id
+                WHERE candidate_id = ? AND workspace_id = ? ORDER BY id
                 """,
-                (candidate_id,),
+                (candidate_id, self._workspace_id),
             ).fetchall()
         return [_resume_file(row) for row in rows]
 
@@ -457,9 +490,9 @@ class ResumeFileRepository:
             rows = connection.execute(
                 """
                 SELECT DISTINCT stored_path FROM resume_files
-                WHERE candidate_id = ?
+                WHERE candidate_id = ? AND workspace_id = ?
                 """,
-                (candidate_id,),
+                (candidate_id, self._workspace_id),
             ).fetchall()
         return [str(row["stored_path"]) for row in rows]
 
@@ -467,22 +500,26 @@ class ResumeFileRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM resume_files WHERE stored_path = ?",
-                    (stored_path,),
+                    "SELECT COUNT(*) FROM resume_files WHERE stored_path = ? "
+                    "AND workspace_id = ?",
+                    (stored_path, self._workspace_id),
                 ).fetchone()[0]
             )
 
     def all_stored_paths(self) -> list[str]:
         with self._db.connection() as connection:
             rows = connection.execute(
-                "SELECT DISTINCT stored_path FROM resume_files"
+                "SELECT DISTINCT stored_path FROM resume_files "
+                "WHERE workspace_id = ?",
+                (self._workspace_id,),
             ).fetchall()
         return [str(row["stored_path"]) for row in rows]
 
     def delete(self, file_id: int) -> bool:
         with self._db.connection() as connection:
             cursor = connection.execute(
-                "DELETE FROM resume_files WHERE id = ?", (file_id,)
+                "DELETE FROM resume_files WHERE id = ? AND workspace_id = ?",
+                (file_id, self._workspace_id),
             )
         return cursor.rowcount > 0
 
@@ -492,6 +529,7 @@ class ScreeningRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._workspace_id = db.workspace_id
 
     def save(
         self,
@@ -505,12 +543,13 @@ class ScreeningRepository:
             connection.execute(
                 """
                 INSERT INTO screening_results (
-                    job_id, candidate_id, resume_file_id, experience_years,
+                    workspace_id, job_id, candidate_id, resume_file_id,
+                    experience_years,
                     keyword_score, llm_score, final_score, matched_must_have,
                     matched_nice_to_have, reason, employment_history,
                     employment_history_extracted, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(job_id, resume_file_id) DO UPDATE SET
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(workspace_id, job_id, resume_file_id) DO UPDATE SET
                     candidate_id = excluded.candidate_id,
                     experience_years = excluded.experience_years,
                     keyword_score = excluded.keyword_score,
@@ -525,6 +564,7 @@ class ScreeningRepository:
                     created_at = excluded.created_at
                 """,
                 (
+                    self._workspace_id,
                     job_id,
                     candidate_id,
                     resume_file_id,
@@ -548,7 +588,7 @@ class ScreeningRepository:
                         ],
                         ensure_ascii=False,
                     ),
-                    1,
+                    True,
                     utc_now(),
                 ),
             )
@@ -556,8 +596,9 @@ class ScreeningRepository:
                 """
                 SELECT * FROM screening_results
                 WHERE job_id = ? AND resume_file_id = ?
+                  AND workspace_id = ?
                 """,
-                (job_id, resume_file_id),
+                (job_id, resume_file_id, self._workspace_id),
             ).fetchone()
         if row is None:  # pragma: no cover - defensive
             raise RuntimeError("Screening result could not be read after save")
@@ -566,8 +607,9 @@ class ScreeningRepository:
     def get(self, screening_id: int) -> ScreeningRecord | None:
         with self._db.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM screening_results WHERE id = ?",
-                (screening_id,),
+                "SELECT * FROM screening_results "
+                "WHERE id = ? AND workspace_id = ?",
+                (screening_id, self._workspace_id),
             ).fetchone()
         return _screening(row) if row is not None else None
 
@@ -576,9 +618,10 @@ class ScreeningRepository:
             rows = connection.execute(
                 """
                 SELECT * FROM screening_results
-                WHERE job_id = ? ORDER BY final_score DESC, id
+                WHERE job_id = ? AND workspace_id = ?
+                ORDER BY final_score DESC, id
                 """,
-                (job_id,),
+                (job_id, self._workspace_id),
             ).fetchall()
         return [_screening(row) for row in rows]
 
@@ -587,9 +630,9 @@ class ScreeningRepository:
             rows = connection.execute(
                 """
                 SELECT * FROM screening_results
-                WHERE candidate_id = ? ORDER BY id DESC
+                WHERE candidate_id = ? AND workspace_id = ? ORDER BY id DESC
                 """,
-                (candidate_id,),
+                (candidate_id, self._workspace_id),
             ).fetchall()
         return [_screening(row) for row in rows]
 
@@ -598,6 +641,8 @@ class ScreeningRepository:
             return int(
                 connection.execute(
                     "SELECT COUNT(*) FROM screening_results"
+                    " WHERE workspace_id = ?",
+                    (self._workspace_id,),
                 ).fetchone()[0]
             )
 
@@ -607,6 +652,7 @@ class DuplicateDecisionRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self._workspace_id = db.workspace_id
 
     def record(
         self,
@@ -620,13 +666,17 @@ class DuplicateDecisionRepository:
             connection.execute(
                 """
                 INSERT INTO duplicate_decisions (
-                    candidate_id, matched_candidate_id, decision, created_at
-                ) VALUES (?, ?, ?, ?)
-                ON CONFLICT(candidate_id, matched_candidate_id) DO UPDATE SET
+                    workspace_id, candidate_id, matched_candidate_id,
+                    decision, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(
+                    workspace_id, candidate_id, matched_candidate_id
+                ) DO UPDATE SET
                     decision = excluded.decision,
                     created_at = excluded.created_at
                 """,
                 (
+                    self._workspace_id,
                     candidate_id,
                     matched_candidate_id,
                     decision.value,
@@ -637,8 +687,9 @@ class DuplicateDecisionRepository:
                 """
                 SELECT * FROM duplicate_decisions
                 WHERE candidate_id = ? AND matched_candidate_id = ?
+                  AND workspace_id = ?
                 """,
-                (candidate_id, matched_candidate_id),
+                (candidate_id, matched_candidate_id, self._workspace_id),
             ).fetchone()
         if row is None:  # pragma: no cover - defensive
             raise RuntimeError("Duplicate decision could not be saved")
@@ -649,10 +700,11 @@ class DuplicateDecisionRepository:
             rows = connection.execute(
                 """
                 SELECT * FROM duplicate_decisions
-                WHERE candidate_id = ? OR matched_candidate_id = ?
+                WHERE (candidate_id = ? OR matched_candidate_id = ?)
+                  AND workspace_id = ?
                 ORDER BY id
                 """,
-                (candidate_id, candidate_id),
+                (candidate_id, candidate_id, self._workspace_id),
             ).fetchall()
         return [_decision(row) for row in rows]
 
@@ -662,11 +714,18 @@ class DuplicateDecisionRepository:
             rows = connection.execute(
                 """
                 SELECT matched_candidate_id AS other
-                FROM duplicate_decisions WHERE candidate_id = ?
+                FROM duplicate_decisions
+                WHERE candidate_id = ? AND workspace_id = ?
                 UNION
                 SELECT candidate_id AS other
-                FROM duplicate_decisions WHERE matched_candidate_id = ?
+                FROM duplicate_decisions
+                WHERE matched_candidate_id = ? AND workspace_id = ?
                 """,
-                (candidate_id, candidate_id),
+                (
+                    candidate_id,
+                    self._workspace_id,
+                    candidate_id,
+                    self._workspace_id,
+                ),
             ).fetchall()
         return {int(row["other"]) for row in rows}

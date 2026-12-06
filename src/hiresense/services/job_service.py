@@ -196,8 +196,10 @@ class JobService:
                 """
                 SELECT job_id, COUNT(DISTINCT resume_file_id) AS resume_count
                 FROM screening_results
+                WHERE workspace_id = ?
                 GROUP BY job_id
-                """
+                """,
+                (self._db.workspace_id,),
             ).fetchall()
         return {
             int(row["job_id"]): int(row["resume_count"]) for row in rows

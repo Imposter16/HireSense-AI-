@@ -71,24 +71,36 @@ class DashboardService:
                     """
                     SELECT COUNT(DISTINCT resume_file_id)
                     FROM screening_results
-                    """
+                    WHERE workspace_id = ?
+                    """,
+                    (self._db.workspace_id,),
                 ).fetchone()[0]
             )
             active_jobs = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM jobs WHERE archived_at IS NULL"
+                    "SELECT COUNT(*) FROM jobs "
+                    "WHERE workspace_id = ? AND archived_at IS NULL",
+                    (self._db.workspace_id,),
                 ).fetchone()[0]
             )
             shortlisted = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates WHERE review_status = ?",
-                    (ReviewStatus.SHORTLISTED.value,),
+                    "SELECT COUNT(*) FROM candidates "
+                    "WHERE workspace_id = ? AND review_status = ?",
+                    (
+                        self._db.workspace_id,
+                        ReviewStatus.SHORTLISTED.value,
+                    ),
                 ).fetchone()[0]
             )
             awaiting = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates WHERE review_status = ?",
-                    (ReviewStatus.NEEDS_REVIEW.value,),
+                    "SELECT COUNT(*) FROM candidates "
+                    "WHERE workspace_id = ? AND review_status = ?",
+                    (
+                        self._db.workspace_id,
+                        ReviewStatus.NEEDS_REVIEW.value,
+                    ),
                 ).fetchone()[0]
             )
         return DashboardMetrics(
@@ -108,12 +120,17 @@ class DashboardService:
                        c.review_status AS review_status,
                        s.created_at AS created_at
                 FROM screening_results s
-                JOIN candidates c ON c.id = s.candidate_id
-                JOIN jobs j ON j.id = s.job_id
+                JOIN candidates c
+                    ON c.id = s.candidate_id
+                   AND c.workspace_id = s.workspace_id
+                JOIN jobs j
+                    ON j.id = s.job_id
+                   AND j.workspace_id = s.workspace_id
+                WHERE s.workspace_id = ?
                 ORDER BY s.created_at DESC, s.id DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (self._db.workspace_id, limit),
             ).fetchall()
         return [
             ScreeningActivity(
@@ -140,8 +157,10 @@ class DashboardService:
                 """
                 SELECT job_id, COUNT(DISTINCT resume_file_id) AS resume_count
                 FROM screening_results
+                WHERE workspace_id = ?
                 GROUP BY job_id
-                """
+                """,
+                (self._db.workspace_id,),
             ).fetchall()
         return {
             int(row["job_id"]): int(row["resume_count"]) for row in rows

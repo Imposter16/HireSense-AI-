@@ -242,7 +242,7 @@ def _render_ranking(store: HireSenseStore) -> None:
     st.markdown("<div style='height:1rem'></div>", unsafe_allow_html=True)
     _render_comparison(rows)
     st.markdown("<div style='height:1rem'></div>", unsafe_allow_html=True)
-    _render_export(job, rows, visible)
+    _render_export(store, job, rows, visible)
 
 
 def _contact_cell(row: CandidateRanking) -> str:
@@ -552,6 +552,7 @@ def _comparison_skills(
 
 
 def _render_export(
+    store: HireSenseStore,
     job: JobRecord,
     rows: list[CandidateRanking],
     visible: list[CandidateRanking],
@@ -595,7 +596,7 @@ def _render_export(
     )
     st.download_button(
         "Download CSV",
-        data=rankings_csv_text(chosen).encode("utf-8"),
+        data=rankings_csv_text(chosen, store=store).encode("utf-8"),
         file_name=_csv_filename(job.title, scope),
         mime="text/csv",
         key=f"export_csv_{job.id}_{scope}",
@@ -1079,24 +1080,23 @@ def _render_resume(
         components.section_header(
             "Source PDF", "Stored locally and never served publicly"
         )
-        path = service.pdf_path(profile.resume_file)
         st.markdown(
             '<div class="hs-muted" style="margin-top:0.5rem">'
             + components.escape(profile.resume_file.original_filename)
             + "</div>",
             unsafe_allow_html=True,
         )
-        if path is None:
+        if not service.pdf_available(profile.resume_file):
             st.warning(
-                "The stored PDF for this resume is missing from the local "
-                "data folder. Scores are still available, but the file "
-                "cannot be previewed or downloaded."
+                "The stored PDF for this resume is unavailable in the "
+                "private workspace storage. Scores remain available, but the "
+                "file cannot be previewed or downloaded."
             )
             return
 
         try:
-            data = path.read_bytes()
-        except OSError:
+            data = service.read_resume_bytes(profile.resume_file)
+        except Exception:
             st.warning(
                 "The stored PDF could not be read. Scores are still "
                 "available."

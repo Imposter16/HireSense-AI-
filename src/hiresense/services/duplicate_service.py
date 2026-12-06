@@ -66,6 +66,11 @@ class DuplicateService:
         self, candidate: CandidateRecord, *, sha256: str | None = None
     ) -> DuplicateReport:
         """Return duplicate matches and manual-review flags for a candidate."""
+        owned_candidate = self._candidates.get(candidate.id)
+        if owned_candidate is None:
+            raise PermissionError("The candidate is not in this workspace.")
+        candidate = owned_candidate
+
         kinds: dict[int, set[str]] = {}
 
         email_matches = (
