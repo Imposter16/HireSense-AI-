@@ -336,6 +336,7 @@ class PostgresDatabase:
             return psycopg.connect(
                 self.settings.database_url,
                 sslmode=self.settings.database_sslmode,
+                connect_timeout=10,
                 row_factory=dict_row,
             )
         except psycopg.Error:  # noqa: BLE001 - never echo a DSN or credential

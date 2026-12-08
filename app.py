@@ -178,18 +178,33 @@ def main() -> None:
         render_demo()
         return
 
-    try:
-        store = HireSenseStore.for_identity(identity)
-    except StorageConfigurationError as exc:
-        st.error(str(exc))
-        st.stop()
-    except Exception:  # noqa: BLE001 - show a usable error instead of a trace
-        st.error(
-            "HireSense could not safely open the configured private "
-            "workspace. Verify managed PostgreSQL and S3-compatible storage "
-            "configuration and permissions, then reload."
-        )
-        st.stop()
+    # Reuse the identity-scoped store across reruns instead of revalidating
+    # PostgreSQL/RLS and object storage on every widget interaction. The cache
+    # key covers both the verified identity and the active access mode, and the
+    # entry is discarded on logout or whenever session state is cleared.
+    store_key = (identity.identity_key, access_mode)
+    cached_store = st.session_state.get("_hiresense_store")
+    if (
+        isinstance(cached_store, tuple)
+        and len(cached_store) == 2
+        and cached_store[0] == store_key
+    ):
+        store = cached_store[1]
+    else:
+        st.session_state.pop("_hiresense_store", None)
+        try:
+            store = HireSenseStore.for_identity(identity)
+        except StorageConfigurationError as exc:
+            st.error(str(exc))
+            st.stop()
+        except Exception:  # noqa: BLE001 - usable error instead of a trace
+            st.error(
+                "HireSense could not safely open the configured private "
+                "workspace. Verify managed PostgreSQL and S3-compatible "
+                "storage configuration and permissions, then reload."
+            )
+            st.stop()
+        st.session_state["_hiresense_store"] = (store_key, store)
 
     components.render_flash()
 

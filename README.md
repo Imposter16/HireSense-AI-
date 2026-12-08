@@ -279,6 +279,12 @@ OIDC and PostgreSQL/S3 settings in protected deployment secrets; see
 for the complete list and requirements. Backend credentials are never read
 from `.env` in managed mode.
 
+For Streamlit Community Cloud, deploy `app.py` from the repository root,
+select Python 3.13, and keep the committed `uv.lock` as the only dependency
+manifest. Copy `.streamlit/secrets.toml.example` into the app's Secrets
+settings and replace the placeholders. See
+[Streamlit Community Cloud setup](docs/SECURITY_AND_DATA_MIGRATION.md#streamlit-community-cloud-setup).
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GROQ_API_KEY` | — (required for screening) | Your own Groq API key |

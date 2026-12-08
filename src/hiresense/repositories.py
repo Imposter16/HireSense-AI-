@@ -11,6 +11,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from hiresense.db import Database, utc_now
 from hiresense.normalization import normalize_email, normalize_phone
 from hiresense.schemas.candidate import EmploymentEntry, ScreeningResult

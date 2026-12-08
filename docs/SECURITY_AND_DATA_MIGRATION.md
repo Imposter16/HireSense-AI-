@@ -1,5 +1,43 @@
 # Managed deployment and legacy data handling
 
+## Streamlit Community Cloud setup
+
+Community Cloud builds a fresh Linux environment from the repository on every
+deploy, so runtime requirements must be explicit and committed:
+
+- **Python 3.13.** The repository pins 3.13 in `.python-version`, and
+  `pyproject.toml` requires `>=3.13`. Community Cloud defaults to 3.12 and does
+  not read `runtime.txt`; select **3.13** in the app's Advanced settings at
+  deploy time (and in the app settings if the version must change later). A
+  3.12 build fails dependency resolution instead of running unsupported code.
+- **One dependency manifest: `uv.lock`.** Community Cloud checks for `uv.lock`
+  first, before `Pipfile`, `environment.yml`, `requirements.txt`, and
+  `pyproject.toml`. The committed lock file is generated from
+  `pyproject.toml`, pins every runtime dependency (including
+  `streamlit==1.68.0`), and is verified with `uv lock --check`. Do not add a
+  second dependency file alongside it; updating the lock file is the only
+  dependency change required. Re-run `uv lock` after changing dependencies
+  and commit the result.
+- **Secrets.** Copy `.streamlit/secrets.toml.example` into the app's Secrets
+  editor and replace every placeholder. The template contains placeholders
+  only and is safe to commit; real values belong only in the Secrets editor or
+  a gitignored local `.streamlit/secrets.toml`. Managed mode never reads
+  `.env`, so `GROQ_API_KEY`, OIDC, PostgreSQL, and object-storage values must
+  come from secrets or protected environment variables. Never add the
+  one-time bootstrap database URL to Cloud secrets.
+- **Configuration.** `.streamlit/config.toml` sets
+  `enableStaticServing = false` so no repository or upload directory is
+  exposed as a public URL. Keep this the only Streamlit config file in the
+  repository, at the repository root.
+- **Entrypoint.** Deploy `app.py` from the repository root on the release
+  branch. The app must keep its existing URL; do not create a second app or
+  entrypoint to change deployment settings.
+- **Activation order.** Keep `[storage] managed_hr_enabled = false` until
+  PostgreSQL roles, schema bootstrap, forced RLS validation, and the private
+  bucket policy have all been verified with synthetic data. Changing a secret
+  requires rebooting the app; rotate a compromised credential by updating the
+  secret, rebooting, verifying, and then revoking the old value.
+
 ## Google OIDC
 
 The Streamlit app is unavailable until a user authenticates. Configure Streamlit

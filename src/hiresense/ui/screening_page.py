@@ -360,8 +360,9 @@ def _render_review(
         "box and press Confirm. After that, HireSense extracts the text from "
         "each PDF and sends the text (never the PDF file itself) to Groq, "
         f"your configured LLM provider, using the model `{workspace.settings.model}`. "
-        "The request uses the API key you supply. PDFs and results stay in "
-        "your local HireSense data folder; Groq's own retention and privacy "
+        "The request uses the API key you supply, or the server's configured "
+        "key if you leave the field blank. PDFs and results stay in the "
+        "workspace's private storage; Groq's own retention and privacy "
         "policies apply to the text they receive. Only upload resumes you are "
         "allowed to process."
     )
@@ -376,7 +377,9 @@ def _render_review(
         key="screening_api_key",
         help=(
             "Used only in this browser session and never written to the "
-            "database or logs. Leave blank to use GROQ_API_KEY from .env."
+            "database or logs. Leave blank to use the server's GROQ_API_KEY "
+            "(Streamlit secrets or environment variables; a local .env file "
+            "is read only in explicit SQLite development mode)."
         ),
     )
     st.checkbox(
