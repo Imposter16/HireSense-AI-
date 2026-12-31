@@ -1,7 +1,7 @@
-"""Dashboard data assembled from SQLite.
+"""Dashboard data assembled from the configured workspace database.
 
 The dashboard never uses demo figures: every value is a query against the
-local database. No Streamlit imports live here, so the numbers can be tested
+configured database. No Streamlit imports live here, so the numbers can be tested
 without the UI.
 """
 
@@ -69,39 +69,39 @@ class DashboardService:
             resumes = int(
                 connection.execute(
                     """
-                    SELECT COUNT(DISTINCT resume_file_id)
+                    SELECT COUNT(DISTINCT resume_file_id) AS record_count
                     FROM screening_results
                     WHERE workspace_id = ?
                     """,
                     (self._db.workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
             active_jobs = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM jobs "
+                    "SELECT COUNT(*) AS record_count FROM jobs "
                     "WHERE workspace_id = ? AND archived_at IS NULL",
                     (self._db.workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
             shortlisted = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates "
+                    "SELECT COUNT(*) AS record_count FROM candidates "
                     "WHERE workspace_id = ? AND review_status = ?",
                     (
                         self._db.workspace_id,
                         ReviewStatus.SHORTLISTED.value,
                     ),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
             awaiting = int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates "
+                    "SELECT COUNT(*) AS record_count FROM candidates "
                     "WHERE workspace_id = ? AND review_status = ?",
                     (
                         self._db.workspace_id,
                         ReviewStatus.NEEDS_REVIEW.value,
                     ),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
         return DashboardMetrics(
             resumes_screened=resumes,

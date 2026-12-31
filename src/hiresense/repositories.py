@@ -250,10 +250,10 @@ class JobRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM jobs "
+                    "SELECT COUNT(*) AS record_count FROM jobs "
                     "WHERE workspace_id = ? AND archived_at IS NULL",
                     (self._workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
 
     def delete(self, job_id: int) -> bool:
@@ -268,9 +268,9 @@ class JobRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM jobs WHERE workspace_id = ?",
+                    "SELECT COUNT(*) AS record_count FROM jobs WHERE workspace_id = ?",
                     (self._workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
 
 
@@ -392,9 +392,9 @@ class CandidateRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM candidates WHERE workspace_id = ?",
+                    "SELECT COUNT(*) AS record_count FROM candidates WHERE workspace_id = ?",
                     (self._workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
 
 
@@ -502,10 +502,10 @@ class ResumeFileRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM resume_files WHERE stored_path = ? "
+                    "SELECT COUNT(*) AS record_count FROM resume_files WHERE stored_path = ? "
                     "AND workspace_id = ?",
                     (stored_path, self._workspace_id),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
 
     def all_stored_paths(self) -> list[str]:
@@ -642,10 +642,10 @@ class ScreeningRepository:
         with self._db.connection() as connection:
             return int(
                 connection.execute(
-                    "SELECT COUNT(*) FROM screening_results"
+                    "SELECT COUNT(*) AS record_count FROM screening_results"
                     " WHERE workspace_id = ?",
                     (self._workspace_id,),
-                ).fetchone()[0]
+                ).fetchone()["record_count"]
             )
 
 
