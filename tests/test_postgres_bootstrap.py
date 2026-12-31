@@ -659,3 +659,37 @@ def test_connection_errors_stay_redacted(
     assert "Managed PostgreSQL is unavailable" in message
     assert "secret" not in message
     assert excinfo.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("driver_message", "expected"),
+    [
+        ("FATAL: password authentication failed", "Authentication rejected"),
+        ("FATAL: database invalid does not exist", "Database not found"),
+        ("channel binding required", "TLS channel binding failed"),
+        ("certificate verify failed", "TLS verification failed"),
+        ("could not translate host name", "DNS resolution failed"),
+        ("connection timeout expired", "Connection timed out"),
+        ("connection refused", "Network connection failed"),
+        ("unexpected failure", "Check the private connection settings"),
+    ],
+)
+def test_connection_failure_hint_is_actionable_and_redacted(
+    monkeypatch: pytest.MonkeyPatch, driver_message: str, expected: str
+) -> None:
+    import psycopg
+
+    secret_dsn = "postgresql://user:TEST_SECRET@db.invalid/hire"
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise psycopg.OperationalError(f"{driver_message}: {secret_dsn}")
+
+    monkeypatch.setattr(psycopg, "connect", fail)
+    with pytest.raises(StorageConfigurationError) as excinfo:
+        PostgresDatabase(_settings())._connect()
+
+    message = str(excinfo.value)
+    assert expected in message
+    assert "TEST_SECRET" not in message
+    assert secret_dsn not in message
+    assert excinfo.value.__cause__ is None
