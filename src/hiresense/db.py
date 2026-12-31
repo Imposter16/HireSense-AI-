@@ -14,6 +14,43 @@ from hiresense.config import (
     StorageConfigurationError,
 )
 
+def _postgres_connection_failure_hint(exc: Exception) -> str:
+    """Classify connection failures without exposing driver text or secrets."""
+    state = getattr(exc, "sqlstate", None)
+    # libpq connection errors often lack SQLSTATE. Inspect the message only
+    # in memory; return exclusively fixed, credential-free text.
+    detail = str(exc).lower()
+    if state in {"28P01", "28000"} or any(
+        token in detail
+        for token in ("password authentication failed", "authentication failed",
+                      "invalid password", "password required", "no password supplied",
+                      "role does not exist", "sasl authentication")
+    ):
+        return "Authentication rejected: verify the restricted runtime role and password."
+    if state == "3D000" or ("database" in detail and "does not exist" in detail):
+        return "Database not found: verify the database name and endpoint."
+    if "channel binding" in detail or "channel_binding" in detail:
+        return "TLS channel binding failed: verify the driver and endpoint."
+    if any(token in detail for token in (
+        "certificate", "sslrootcert", "ssl mode", "sslmode", "tls", "ssl error",
+    )):
+        return "TLS verification failed: verify the trusted CA and endpoint hostname."
+    if any(token in detail for token in (
+        "could not translate host name", "name or service not known",
+        "temporary failure in name resolution", "getaddrinfo", "dns",
+        "nodename nor servname",
+    )):
+        return "DNS resolution failed: verify the PostgreSQL endpoint."
+    if any(token in detail for token in ("timeout", "timed out")):
+        return "Connection timed out: verify compute availability and network access."
+    if any(token in detail for token in (
+        "connection refused", "network is unreachable", "no route to host",
+        "connection reset", "server closed the connection",
+    )):
+        return "Network connection failed: verify the endpoint and compute availability."
+    return "Check the private connection settings and network access."
+
+
 SCHEMA_VERSION = 4
 POSTGRES_SCHEMA_VERSION = 1
 
@@ -339,10 +376,10 @@ class PostgresDatabase:
                 connect_timeout=10,
                 row_factory=dict_row,
             )
-        except psycopg.Error:  # noqa: BLE001 - never echo a DSN or credential
+        except psycopg.Error as exc:  # Never echo a DSN or credential.
             raise StorageConfigurationError(
-                "Managed PostgreSQL is unavailable. Check the private "
-                "connection settings and network access."
+                "Managed PostgreSQL is unavailable. "
+                + _postgres_connection_failure_hint(exc)
             ) from None
 
     @contextmanager
