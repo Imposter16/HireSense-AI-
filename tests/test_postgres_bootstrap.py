@@ -693,3 +693,31 @@ def test_connection_failure_hint_is_actionable_and_redacted(
     assert "TEST_SECRET" not in message
     assert secret_dsn not in message
     assert excinfo.value.__cause__ is None
+
+
+@pytest.mark.parametrize("rootcert", ["system", "/configured/custom-ca.pem", None])
+def test_connection_preserves_verified_tls_and_explicit_ca(
+    monkeypatch: pytest.MonkeyPatch, rootcert: str | None
+) -> None:
+    import certifi
+    import psycopg
+
+    captured = {}
+
+    def connect(*args: Any, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    url = "postgresql://runtime:synthetic@db.invalid/hire?channel_binding=require"
+    if rootcert is not None:
+        url += "&sslrootcert=" + rootcert
+    database = PostgresDatabase(PostgresConfig(url, "verify-full", "hiresense"))
+    database._connect()
+
+    assert captured["sslmode"] == "verify-full"
+    assert captured["connect_timeout"] == 10
+    if rootcert == "system":
+        assert captured["sslrootcert"] == certifi.where()
+    else:
+        assert "sslrootcert" not in captured

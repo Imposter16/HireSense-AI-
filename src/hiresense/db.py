@@ -370,11 +370,28 @@ class PostgresDatabase:
         from psycopg.rows import dict_row
 
         try:
+            # Community Cloud's bundled libpq may not discover the OS trust
+            # store via the special "system" value. Use the installed Mozilla
+            # CA bundle explicitly for this setting; preserve custom CA files,
+            # sslmode and channel binding. Never retry with weaker TLS.
+            from psycopg.conninfo import conninfo_to_dict
+
+            kwargs: dict[str, Any] = {}
+            if (
+                self.settings.database_sslmode in {"verify-full", "verify-ca"}
+                and conninfo_to_dict(self.settings.database_url).get("sslrootcert")
+                == "system"
+            ):
+                import certifi
+
+                kwargs["sslrootcert"] = certifi.where()
+
             return psycopg.connect(
                 self.settings.database_url,
                 sslmode=self.settings.database_sslmode,
                 connect_timeout=10,
                 row_factory=dict_row,
+                **kwargs,
             )
         except psycopg.Error as exc:  # Never echo a DSN or credential.
             raise StorageConfigurationError(
