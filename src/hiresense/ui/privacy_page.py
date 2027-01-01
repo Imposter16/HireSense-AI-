@@ -168,9 +168,10 @@ def _render_transmission(store: HireSenseStore) -> None:
                     "The Screening screen shows a disclosure and requires an "
                     "explicit confirmation before any resume text is sent. "
                     "Without that confirmation, no provider request is made.",
-                    "Your API key is used to authenticate the Groq request "
-                    "and is read from the session field, environment or "
-                    "Streamlit secrets. It is never written to the database, "
+                    "Your own API key authenticates the Groq request and is "
+                    "required in the session field for hosted workspaces. "
+                    "Only explicit local development can use a configured "
+                    "fallback. Keys are never written to the database, "
                     "CSV files or logs.",
                     "Groq's own retention and privacy terms apply to the text "
                     "they receive. Only upload resumes you are allowed to "

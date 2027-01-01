@@ -49,7 +49,7 @@ def _quick_actions() -> None:
 
 
 def render(store: HireSenseStore) -> None:
-    """Render the dashboard for the current local database."""
+    """Render the dashboard for the current user's workspace."""
     service = DashboardService(store.database, store.jobs)
     data = service.load()
 
@@ -58,7 +58,7 @@ def render(store: HireSenseStore) -> None:
         components.page_header(
             "Dashboard",
             "A clear view of your hiring pipeline. All figures come from the "
-            "local HireSense database.",
+            "private HireSense workspace.",
             eyebrow="HIRING WORKSPACE",
         )
     with actions:

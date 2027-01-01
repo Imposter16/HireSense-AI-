@@ -374,20 +374,28 @@ def model_name() -> str:
 
 
 def resolve_api_key(explicit: str | None = None) -> str:
-    """Resolve the user's own Groq key without persisting it.
+    """Resolve a session-only Groq key; local development may use a fallback.
 
-    Priority: explicit value (for example a session-only UI field), then the
-    environment/``.env``, then Streamlit secrets. A placeholder value is
-    treated as missing.
-
-    Raises:
-        LLMConfigError: no usable key was found.
+    Managed workspaces always require a key supplied by the current user.
+    Never read a shared server credential when a managed user leaves it blank.
     """
-    for candidate in (explicit, _lookup("GROQ_API_KEY")):
-        key = (candidate or "").strip()
+    key = (explicit or "").strip()
+    if key and key != PLACEHOLDER_API_KEY:
+        return key
+
+    if runtime_profile() == "local-dev" and storage_mode() in {
+        "sqlite-dev", "sqlite-test"
+    }:
+        key = (_lookup("GROQ_API_KEY") or "").strip()
         if key and key != PLACEHOLDER_API_KEY:
             return key
-    raise LLMConfigError(MISSING_KEY_MESSAGE)
+        raise LLMConfigError(MISSING_KEY_MESSAGE)
+
+    raise LLMConfigError(
+        "No Groq API key was supplied. Create your own key at "
+        "https://console.groq.com/keys and enter it in Screening. "
+        "The key stays in your session only."
+    )
 
 
 def _env_int(

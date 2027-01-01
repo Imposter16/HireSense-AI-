@@ -22,8 +22,9 @@ deploy, so runtime requirements must be explicit and committed:
   editor and replace every placeholder. The template contains placeholders
   only and is safe to commit; real values belong only in the Secrets editor or
   a gitignored local `.streamlit/secrets.toml`. Managed mode never reads
-  `.env`, so `GROQ_API_KEY`, OIDC, PostgreSQL, and object-storage values must
-  come from secrets or protected environment variables. Never add the
+  `.env`, so OIDC, PostgreSQL, and object-storage values must come from
+  secrets or protected environment variables. Hosted Groq requests require
+  a personal session key; never configure a shared `GROQ_API_KEY`. Never add the
   one-time bootstrap database URL to Cloud secrets.
 - **Configuration.** `.streamlit/config.toml` sets
   `enableStaticServing = false` so no repository or upload directory is

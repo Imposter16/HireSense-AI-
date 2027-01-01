@@ -114,6 +114,21 @@ def test_streamlit_secret_is_used_as_fallback(clean_env) -> None:
     assert config.resolve_api_key() == "secret-key"
 
 
+@pytest.mark.parametrize("explicit", [None, "", "  ", config.PLACEHOLDER_API_KEY])
+def test_hosted_requires_personal_key_even_if_server_key_exists(
+    clean_env, explicit
+) -> None:
+    clean_env.delenv("HIRESENSE_LOCAL_DEV", raising=False)
+    clean_env.setenv("HIRESENSE_STORAGE_MODE", "managed")
+    clean_env.setenv("GROQ_API_KEY", "server-key")
+    clean_env.setattr(config, "_streamlit_secret", lambda name: "secret-key")
+
+    with pytest.raises(LLMConfigError, match="your own key"):
+        config.resolve_api_key(explicit)
+
+    assert config.resolve_api_key("session-key") == "session-key"
+
+
 def test_placeholder_counts_as_missing(clean_env) -> None:
     clean_env.setenv("GROQ_API_KEY", config.PLACEHOLDER_API_KEY)
 

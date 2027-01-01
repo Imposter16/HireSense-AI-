@@ -708,7 +708,7 @@ def _render_delete(store: HireSenseStore, profile: CandidateProfile) -> None:
             ]
             st.session_state.flash = (
                 "success",
-                f"Deleted {candidate.name} and their local data.",
+                f"Deleted {candidate.name} and their workspace data.",
             )
             st.rerun()
 
@@ -1049,7 +1049,7 @@ def _render_review(
 def _render_notes(service: RankingService, profile: CandidateProfile) -> None:
     candidate = profile.candidate
     with st.container(border=True):
-        components.section_header("HR notes", "Private to your local workspace")
+        components.section_header("HR notes", "Private to your workspace")
         notes_key = f"profile_notes_{candidate.id}"
         if notes_key not in st.session_state:
             st.session_state[notes_key] = candidate.notes
@@ -1078,7 +1078,7 @@ def _render_resume(
 ) -> None:
     with st.container(border=True):
         components.section_header(
-            "Source PDF", "Stored locally and never served publicly"
+            "Source PDF", "Stored privately and never served publicly"
         )
         st.markdown(
             '<div class="hs-muted" style="margin-top:0.5rem">'
@@ -1127,7 +1127,7 @@ def _render_resume(
                 "version. Use the download button."
             )
         st.caption(
-            "The file is read from HireSense's local data folder only when "
+            "The file is read from your private workspace storage only when "
             "you open it."
         )
 

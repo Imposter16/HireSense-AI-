@@ -360,8 +360,7 @@ def _render_review(
         "box and press Confirm. After that, HireSense extracts the text from "
         "each PDF and sends the text (never the PDF file itself) to Groq, "
         f"your configured LLM provider, using the model `{workspace.settings.model}`. "
-        "The request uses the API key you supply, or the server's configured "
-        "key if you leave the field blank. PDFs and results stay in the "
+        "Hosted screening requires your own Groq API key. PDFs and results stay in the "
         "workspace's private storage; Groq's own retention and privacy "
         "policies apply to the text they receive. Only upload resumes you are "
         "allowed to process."
@@ -377,9 +376,8 @@ def _render_review(
         key="screening_api_key",
         help=(
             "Used only in this browser session and never written to the "
-            "database or logs. Leave blank to use the server's GROQ_API_KEY "
-            "(Streamlit secrets or environment variables; a local .env file "
-            "is read only in explicit SQLite development mode)."
+            "database or logs. Hosted users must enter their own key. "
+            "Only explicit local SQLite development can use a configured fallback."
         ),
     )
     st.checkbox(
@@ -495,14 +493,14 @@ def _render_summary(
 
     components.page_header(
         "Screening summary",
-        f"Batch for {job.title} finished. Results are saved locally.",
+        f"Batch for {job.title} finished. Results are saved in your private workspace.",
         eyebrow="BATCH COMPLETE",
     )
 
     st.markdown("<div style='height:0.55rem'></div>", unsafe_allow_html=True)
     columns = st.columns(4, gap="medium")
     cards = [
-        ("Completed", completed, "Saved to SQLite with a score"),
+        ("Completed", completed, "Saved with a score"),
         ("Failed", failed, "Did not produce a saved result"),
         ("Duplicates", duplicates, "Skipped before reaching Groq"),
         ("Files", len(files), "In this batch"),
@@ -528,6 +526,12 @@ def _render_summary(
         st.warning(
             f"{retryable} failed resume(s) can be retried. Only failed files "
             "are sent again; completed resumes are never re-run."
+        )
+        st.text_input(
+            "Groq API key",
+            type="password",
+            key="screening_api_key",
+            help="Enter your own key if needed to retry. It stays in this session.",
         )
         if st.button(
             f"Retry {retryable} failed resume(s)",

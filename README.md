@@ -194,20 +194,17 @@ uv run streamlit run app.py
 
 ### Bring your own Groq key (BYOK)
 
-This repository never contains a maintainer key. Provide your own key in one of
-these ways, in priority order:
+This repository never contains a maintainer key. **Hosted users must provide
+their own Groq key** in the password-masked Screening field. The key stays in
+memory for the current session and is never written to disk. Managed mode
+does not use a shared server-side Groq key, even if one is configured.
 
-1. **Session-only field (UI):** the password-masked field on the Screening
-   screen keeps the key in memory for the current session and never writes it
-   to disk.
-2. **Environment variable:** `GROQ_API_KEY` in your shell or service manager.
-3. **Streamlit secrets:** `GROQ_API_KEY` in
-   `.streamlit/secrets.toml`, which is gitignored.
+For explicit local SQLite development only, you can also use `GROQ_API_KEY`
+from your local environment, `.env` or gitignored Streamlit secrets.
 
 Keys are read lazily, only when a provider client is built. They are never
-printed, logged, written to a database or included in CSV files. Managed mode
-does not load `.env`; use protected environment variables or Streamlit secrets
-for deployed settings. Revoke a key you believe has leaked in the Groq console.
+printed, logged, written to a database or included in CSV files. Revoke a key
+you believe has leaked in the Groq console.
 
 ### Run command
 
@@ -287,7 +284,7 @@ settings and replace the placeholders. See
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GROQ_API_KEY` | — (required for screening) | Your own Groq API key |
+| `GROQ_API_KEY` | — | Local SQLite development fallback only; hosted users enter their own key |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Model used for extraction and scoring |
 | `HIRESENSE_STORAGE_MODE` | `managed` | `managed`, or explicit local-only `sqlite-dev` / `sqlite-test` |
 | `HIRESENSE_MANAGED_HR_ENABLED` | `false` | Explicitly enables managed HR workflows after security verification |
@@ -321,7 +318,7 @@ Groq's limits depend on your account, model and plan. Check the current docs:
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
-| `No Groq API key was found` | No key in session, environment or secrets | Add your own key; never commit it |
+| `No Groq API key` | Missing personal key (or local fallback in development) | Enter your own key in Screening; never commit it |
 | `Groq rejected your API key` (401/403) | Revoked, deleted or truncated key | Copy a fresh key from the Groq console |
 | Rate limit or quota reached (429) | Provider quota for your account/model | Wait, then retry only failed resumes; check current limits |
 | Timeout or connection error | Network, VPN, firewall or provider latency | Check connectivity, then retry failed resumes |
